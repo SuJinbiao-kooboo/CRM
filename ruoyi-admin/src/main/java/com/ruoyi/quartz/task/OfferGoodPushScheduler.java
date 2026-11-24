@@ -26,7 +26,9 @@ public class OfferGoodPushScheduler {
     private static final int RECENT_DAYS = 2;
     private static final String LAST_SIGNATURE_KEY = "offer.good.push.last.signature";
     /** 单条飞书文本正文上限（字符）。按完整行切分，3000字符可稳定低于飞书文本消息上限。 */
-    private static final int MESSAGE_TEXT_LIMIT = 3000;
+    /** 单个产品类型尽量一条消息发完：飞书文本消息上限约 2 万字符，留余量取 15000；
+     *  只有个别类型超过该长度时才退回按行分段（标题会带 1/N 标记）。 */
+    private static final int MESSAGE_TEXT_LIMIT = 15000;
     /** 多条消息间的最小间隔，避免触发飞书机器人限流。 */
     private static final long MESSAGE_INTERVAL_MS = 1200L;
     /** 首次发送 + 最多3次重试。 */
@@ -107,7 +109,7 @@ public class OfferGoodPushScheduler {
             boolean sent = sendWithRetry(message);
             if (sent) {
                 sentCount++;
-                log.info("好价格Offer飞书消息已发送：产品类型={}，分段={}/{}，本批料号={}",
+                log.info("好价格Offer飞书消息已发送：产品类型={}，分段={}/{}，本类型料号={}",
                         message.productType, message.partIndex, message.partTotal, message.partCount);
             } else {
                 failedCount++;
@@ -156,7 +158,7 @@ public class OfferGoodPushScheduler {
                 detail.append("价格优势阈值：").append(threshold).append(" USD\n")
                         .append("产品类型：").append(productType).append("（").append(typeIndex)
                         .append("/").append(typeTotal).append("）\n")
-                        .append("本批料号：").append(partCount).append(" 个（今日共")
+                        .append("本类型料号：").append(partCount).append(" 个（今日共")
                         .append(totalPartNumbers).append(" 个，其中CPU ").append(cpuCount).append(" 个）\n");
                 if (chunks.size() > 1) {
                     detail.append("分段：").append(i + 1).append("/").append(chunks.size()).append('\n');

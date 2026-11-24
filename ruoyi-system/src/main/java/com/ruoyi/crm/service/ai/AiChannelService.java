@@ -367,6 +367,11 @@ public class AiChannelService {
         return alertInternal(event, title, detail, ROBOT_BUSINESS);
     }
 
+    /** “【好价报价 Offer】”专属告警：固定发送到 TRACE/Offer 机器人，不进入业务告警群。 */
+    public boolean offerAlert(String event, String title, String detail) {
+        return alertInternal(event, title, detail, ROBOT_LEGACY);
+    }
+
     /** TRACE 专属告警：按既定规则继续发送到旧机器人。 */
     public boolean traceAlert(String event, String title, String detail) {
         return alertInternal(event, title, detail, ROBOT_LEGACY);
@@ -402,7 +407,7 @@ public class AiChannelService {
 
     /**
      * 发送普通飞书文本消息（不做告警冷却）。
-     * 供定时摘要按品牌拆分后逐条发送；调用方负责消息节流与重试。
+     * 供定时摘要按产品类型拆分后逐条发送；调用方负责消息节流与重试。
      */
     public boolean sendText(String title, String detail) {
         RobotConfig robot = robotConfig(ROBOT_LEGACY);

@@ -18,7 +18,7 @@ import com.ruoyi.system.service.ISysConfigService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
-/** 好价格Offer定时推送：复用“复制Offer”规则；同日内容不变去重，按品牌拆分并限速重试。 */
+/** 好价格Offer定时推送：复用“复制Offer”规则；同日内容不变去重，按产品类型拆分并限速重试。 */
 @Slf4j
 @Component("offerGoodPushScheduler")
 public class OfferGoodPushScheduler {
@@ -44,7 +44,7 @@ public class OfferGoodPushScheduler {
         this.aiChannelService = aiChannelService;
     }
 
-    /** 9:00-21:00每小时执行；同一自然日内容一致时只推送一次，内容变化后按品牌分多条发送。 */
+    /** 9:00-21:00每小时执行；同一自然日内容一致时只推送一次，内容变化后按产品类型分多条发送。 */
     public void pushGoodOffers() {
         List<Map<String, Object>> groups = offerService.todayCopyGroups(RECENT_DAYS);
         if (groups == null || groups.isEmpty()) {
@@ -82,24 +82,24 @@ public class OfferGoodPushScheduler {
             return;
         }
 
-        Map<String, String> brandTexts = offerService.buildAiQueryCopyTextByBrand(
+        Map<String, String> typeTexts = offerService.buildAiQueryCopyTextByProductType(
                 selectedPartNumbers, RECENT_DAYS, Collections.<String>emptyList());
-        if (brandTexts == null || brandTexts.isEmpty()) {
-            throw new ServiceException("好价格Offer推送失败：未能生成按品牌拆分的Offer文本");
+        if (typeTexts == null || typeTexts.isEmpty()) {
+            throw new ServiceException("好价格Offer推送失败：未能生成按产品类型拆分的Offer文本");
         }
         String threshold = BigDecimal.valueOf(offerService.getPriceAdvantageThreshold())
                 .stripTrailingZeros().toPlainString();
         String today = new SimpleDateFormat("yyyy-MM-dd").format(new Date());
-        String signature = buildSignature(today, threshold, brandTexts);
+        String signature = buildSignature(today, threshold, typeTexts);
         String lastSignature = sysConfigService.selectConfigByKey(LAST_SIGNATURE_KEY);
         if (signature.equals(lastSignature)) {
-            log.info("好价格Offer推送：今日内容未变化，跳过重复推送（{}个品牌，{}个料号）",
-                    brandTexts.size(), selectedPartNumbers.size());
+            log.info("好价格Offer推送：今日内容未变化，跳过重复推送（{}个产品类型，{}个料号）",
+                    typeTexts.size(), selectedPartNumbers.size());
             return;
         }
 
         List<GoodOfferMessage> messages = buildMessages(
-                brandTexts, threshold, selectedPartNumbers.size(), cpuCount);
+                typeTexts, threshold, selectedPartNumbers.size(), cpuCount);
         int sentCount = 0;
         int failedCount = 0;
         for (int i = 0; i < messages.size(); i++) {
@@ -107,12 +107,12 @@ public class OfferGoodPushScheduler {
             boolean sent = sendWithRetry(message);
             if (sent) {
                 sentCount++;
-                log.info("好价格Offer飞书消息已发送：品牌={}，分段={}/{}，本批料号={}",
-                        message.brand, message.partIndex, message.partTotal, message.partCount);
+                log.info("好价格Offer飞书消息已发送：产品类型={}，分段={}/{}，本批料号={}",
+                        message.productType, message.partIndex, message.partTotal, message.partCount);
             } else {
                 failedCount++;
-                log.error("好价格Offer飞书消息发送失败：品牌={}，分段={}/{}，已重试{}次",
-                        message.brand, message.partIndex, message.partTotal, SEND_MAX_ATTEMPTS - 1);
+                log.error("好价格Offer飞书消息发送失败：产品类型={}，分段={}/{}，已重试{}次",
+                        message.productType, message.partIndex, message.partTotal, SEND_MAX_ATTEMPTS - 1);
             }
             if (i < messages.size() - 1) {
                 sleepQuietly(MESSAGE_INTERVAL_MS);
@@ -120,56 +120,56 @@ public class OfferGoodPushScheduler {
         }
         if (failedCount > 0) {
             throw new ServiceException("好价格Offer飞书推送失败：成功" + sentCount + "条，失败"
-                    + failedCount + "条，共" + messages.size() + "条；下次任务会继续重试（可能重发已成功品牌）");
+                    + failedCount + "条，共" + messages.size() + "条；下次任务会继续重试（可能重发已成功产品类型）");
         }
         sysConfigService.updateConfigByKey(LAST_SIGNATURE_KEY, signature);
-        log.info("好价格Offer已按品牌推送飞书：{}个品牌，{}条消息，{}个料号，其中CPU{}个",
-                brandTexts.size(), messages.size(), selectedPartNumbers.size(), cpuCount);
+        log.info("好价格Offer已按产品类型推送飞书：{}个产品类型，{}条消息，{}个料号，其中CPU{}个",
+                typeTexts.size(), messages.size(), selectedPartNumbers.size(), cpuCount);
     }
 
-    private String buildSignature(String today, String threshold, Map<String, String> brandTexts) {
+    private String buildSignature(String today, String threshold, Map<String, String> typeTexts) {
         StringBuilder source = new StringBuilder();
         source.append(today).append('\n').append(threshold).append('\n');
-        for (Map.Entry<String, String> entry : brandTexts.entrySet()) {
+        for (Map.Entry<String, String> entry : typeTexts.entrySet()) {
             source.append(entry.getKey()).append('\n').append(entry.getValue()).append('\n');
         }
         return Md5Utils.hash(source.toString());
     }
 
-    private List<GoodOfferMessage> buildMessages(Map<String, String> brandTexts, String threshold,
+    private List<GoodOfferMessage> buildMessages(Map<String, String> typeTexts, String threshold,
                                                   int totalPartNumbers, int cpuCount) {
         List<GoodOfferMessage> messages = new ArrayList<>();
-        int brandIndex = 0;
-        int brandTotal = brandTexts.size();
-        for (Map.Entry<String, String> entry : brandTexts.entrySet()) {
-            brandIndex++;
-            String brand = entry.getKey();
+        int typeIndex = 0;
+        int typeTotal = typeTexts.size();
+        for (Map.Entry<String, String> entry : typeTexts.entrySet()) {
+            typeIndex++;
+            String productType = entry.getKey();
             List<String> chunks = splitTextByCompleteLines(entry.getValue(), MESSAGE_TEXT_LIMIT);
             for (int i = 0; i < chunks.size(); i++) {
                 String chunk = chunks.get(i);
                 int partCount = countOfferRows(chunk);
-                String title = "【好价格Offer】" + brand + " · " + partCount + " 个料号";
+                String title = "【好价格Offer】" + productType + " · " + partCount + " 个料号";
                 if (chunks.size() > 1) {
                     title += "（" + (i + 1) + "/" + chunks.size() + "）";
                 }
                 StringBuilder detail = new StringBuilder();
                 detail.append("价格优势阈值：").append(threshold).append(" USD\n")
-                        .append("品牌：").append(brand).append("（").append(brandIndex)
-                        .append("/").append(brandTotal).append("）\n")
+                        .append("产品类型：").append(productType).append("（").append(typeIndex)
+                        .append("/").append(typeTotal).append("）\n")
                         .append("本批料号：").append(partCount).append(" 个（今日共")
                         .append(totalPartNumbers).append(" 个，其中CPU ").append(cpuCount).append(" 个）\n");
                 if (chunks.size() > 1) {
                     detail.append("分段：").append(i + 1).append("/").append(chunks.size()).append('\n');
                 }
                 detail.append('\n').append(chunk);
-                messages.add(new GoodOfferMessage(brand, title, detail.toString(),
+                messages.add(new GoodOfferMessage(productType, title, detail.toString(),
                         partCount, i + 1, chunks.size()));
             }
         }
         return messages;
     }
 
-    /** 按完整行分段；后续分段保留 M&E 日期、表头和品牌行，避免数据列错位。 */
+    /** 按完整行分段；后续分段保留 M&E 日期和表头，避免数据列错位。 */
     private List<String> splitTextByCompleteLines(String text, int limit) {
         if (text == null || text.trim().isEmpty()) {
             return Collections.emptyList();
@@ -182,12 +182,6 @@ public class OfferGoodPushScheduler {
         int prefixCount = Math.min(1, lines.length);
         if (lines.length > 1 && lines[1].startsWith("Part No.")) {
             prefixCount = 2;
-        }
-        if (lines.length > prefixCount) {
-            String possibleBrand = lines[prefixCount].trim();
-            if (!possibleBrand.isEmpty() && !possibleBrand.contains("\t")) {
-                prefixCount++;
-            }
         }
         StringBuilder prefix = new StringBuilder();
         for (int i = 0; i < prefixCount; i++) {
@@ -241,8 +235,8 @@ public class OfferGoodPushScheduler {
             }
             if (attempt < SEND_MAX_ATTEMPTS) {
                 long delay = RETRY_BASE_MS * (1L << (attempt - 1));
-                log.warn("好价格Offer飞书消息发送失败，{}毫秒后第{}次重试：品牌={}，分段={}/{}",
-                        delay, attempt, message.brand, message.partIndex, message.partTotal);
+                log.warn("好价格Offer飞书消息发送失败，{}毫秒后第{}次重试：产品类型={}，分段={}/{}",
+                        delay, attempt, message.productType, message.partIndex, message.partTotal);
                 sleepQuietly(delay);
             }
         }
@@ -263,16 +257,16 @@ public class OfferGoodPushScheduler {
     }
 
     private static final class GoodOfferMessage {
-        private final String brand;
+        private final String productType;
         private final String title;
         private final String detail;
         private final int partCount;
         private final int partIndex;
         private final int partTotal;
 
-        private GoodOfferMessage(String brand, String title, String detail,
+        private GoodOfferMessage(String productType, String title, String detail,
                                  int partCount, int partIndex, int partTotal) {
-            this.brand = brand;
+            this.productType = productType;
             this.title = title;
             this.detail = detail;
             this.partCount = partCount;

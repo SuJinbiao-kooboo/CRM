@@ -1114,19 +1114,19 @@ public class CrmOfferServiceImpl implements ICrmOfferService {
     }
 
     @Override
-    public Map<String, String> buildAiQueryCopyTextByBrand(List<String> partNumbers, int days, List<String> extraFields) {
+    public Map<String, String> buildAiQueryCopyTextByProductType(List<String> partNumbers, int days, List<String> extraFields) {
         List<OfferTextLine> textRows = buildAiQueryCopyTextRows(partNumbers, days);
         List<String> extras = normalizeCopyExtraFields(extraFields);
-        Map<String, List<OfferTextLine>> byBrand = new TreeMap<>();
+        Map<String, List<OfferTextLine>> byProductType = new TreeMap<>();
         for (OfferTextLine row : textRows) {
-            String brand = str(row.getBrand());
-            String sortKey = brand.isEmpty() ? "\uFFFF" : brand;
-            byBrand.computeIfAbsent(sortKey, key -> new ArrayList<>()).add(row);
+            String productType = str(row.getProductType());
+            String sortKey = productType.isEmpty() ? "\uFFFF" : productType;
+            byProductType.computeIfAbsent(sortKey, key -> new ArrayList<>()).add(row);
         }
         Map<String, String> result = new LinkedHashMap<>();
-        for (Map.Entry<String, List<OfferTextLine>> entry : byBrand.entrySet()) {
-            String brand = "\uFFFF".equals(entry.getKey()) ? "未识别品牌" : entry.getKey();
-            result.put(brand, OfferTextFormatter.formatSendText(entry.getValue(), true, extras));
+        for (Map.Entry<String, List<OfferTextLine>> entry : byProductType.entrySet()) {
+            String productType = "\uFFFF".equals(entry.getKey()) ? "未识别类型" : entry.getKey();
+            result.put(productType, OfferTextFormatter.formatSendText(entry.getValue(), true, extras));
         }
         return result;
     }
@@ -1169,6 +1169,7 @@ public class CrmOfferServiceImpl implements ICrmOfferService {
             line.setPartNumber(o.getProductCode());
             line.setQuantity(o.getQuantity());
             line.setBrand(o.getProductBrand());
+            line.setProductType(o.getProductType());
             line.setPrice(o.getPriceOffer());
             line.setSupplierCode(o.getSupplierCode());
             line.setProductDetail(o.getProductDetail());

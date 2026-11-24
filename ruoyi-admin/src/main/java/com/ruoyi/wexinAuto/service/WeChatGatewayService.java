@@ -1551,7 +1551,7 @@ public class WeChatGatewayService {
 
     /**
      * 自动录入 Offer 后，按“复制 Offer”的自动勾选规则推送飞书待跟进：
-     * CPU 料号全部选中，其他料号沿用价格优势阈值。分别发送报价与聊天记录两条消息。
+     * CPU 料号全部选中，其他料号沿用价格优势阈值。报价按产品类型逐条发送，聊天记录单独一条。
      */
     private String notifyOfferFollowUp(EntryGroup group, WeChatMessage anchor, List<CrmOffer> saved,
                                        String supplierName) {
@@ -1596,36 +1596,48 @@ public class WeChatGatewayService {
                 return "";
             }
 
-            String quoteText = offerService.buildAiQueryCopyText(
+            Map<String, String> typeTexts = offerService.buildAiQueryCopyTextByProductType(
                     selectedPartNumbers, days, Collections.<String>emptyList());
+            if (typeTexts == null || typeTexts.isEmpty()) {
+                throw new ServiceException("未能生成按产品类型拆分的Offer文本");
+            }
             String threshold = BigDecimal.valueOf(offerService.getPriceAdvantageThreshold())
                     .stripTrailingZeros().toPlainString();
-            StringBuilder quoteDetail = new StringBuilder();
-            quoteDetail.append("【好价报价 Offer】\n")
-                    .append("会话: ").append(StringUtils.defaultString(anchor.getName())).append('\n')
-                    .append("供应商: ").append(StringUtils.defaultString(supplierName)).append('\n')
-                    .append("微信消息ID: ").append(anchor.getLocalId()).append('\n')
-                    .append("自动录入Offer ID: ").append(joinOfferIds(saved)).append('\n')
-                    .append("价格优势阈值: ").append(threshold).append(" USD\n")
-                    .append("选择规则: CPU料号默认全部选中；其他料号仅推送达到阈值的料号，每个料号取最近")
-                    .append(days).append("天最低Offer。\n")
-                    .append("本次待跟进料号: ").append(selectedPartNumbers.size()).append(" 个\n\n")
-                    .append(clipFeishuText(quoteText, 16000));
-
             String eventBase = "OFFER_FOLLOW_UP|" + StringUtils.defaultString(anchor.getUsername())
                     + "|" + anchor.getLocalId();
-            boolean quoteSent = aiChannelService.alert(eventBase + "|QUOTE", "Offer待跟进", quoteDetail.toString());
+            int quoteSentCount = 0;
+            for (Map.Entry<String, String> entry : typeTexts.entrySet()) {
+                String productType = entry.getKey();
+                String quoteText = entry.getValue();
+                StringBuilder quoteDetail = new StringBuilder();
+                quoteDetail.append("【好价报价 Offer】\n")
+                        .append("产品类型: ").append(productType).append('\n')
+                        .append("会话: ").append(StringUtils.defaultString(anchor.getName())).append('\n')
+                        .append("供应商: ").append(StringUtils.defaultString(supplierName)).append('\n')
+                        .append("微信消息ID: ").append(anchor.getLocalId()).append('\n')
+                        .append("自动录入Offer ID: ").append(joinOfferIds(saved)).append('\n')
+                        .append("价格优势阈值: ").append(threshold).append(" USD\n")
+                        .append("选择规则: CPU料号默认全部选中；其他料号仅推送达到阈值的料号，每个料号取最近")
+                        .append(days).append("天最低Offer。\n")
+                        .append("本产品类型待跟进料号: ").append(countOfferRows(quoteText)).append(" 个\n\n")
+                        .append(clipFeishuText(quoteText, 16000));
+                if (aiChannelService.offerAlert(eventBase + "|QUOTE|" + productType,
+                        "Offer待跟进 · " + productType, quoteDetail.toString())) {
+                    quoteSentCount++;
+                }
+            }
+            boolean quotesSent = quoteSentCount == typeTexts.size();
             String chatDetail = "【相关聊天记录】\n" + buildFollowUpChatHistory(group, anchor);
             boolean chatSent = aiChannelService.alert(eventBase + "|CHAT", "Offer待跟进",
                     clipFeishuText(chatDetail, 16000));
-            if (!quoteSent || !chatSent) {
-                log.warn("微信自动录入Offer飞书待跟进推送未全部成功: chat={} localId={} quoteSent={} chatSent={}",
-                        anchor.getName(), anchor.getLocalId(), quoteSent, chatSent);
-                return "；Offer待跟进飞书推送失败(报价" + (quoteSent ? "成功" : "失败")
-                        + "/聊天记录" + (chatSent ? "成功" : "失败") + ")";
+            if (!quotesSent || !chatSent) {
+                log.warn("微信自动录入Offer飞书待跟进推送未全部成功: chat={} localId={} 报价成功={}/{} 聊天记录成功={}",
+                        anchor.getName(), anchor.getLocalId(), quoteSentCount, typeTexts.size(), chatSent);
+                return "；Offer待跟进飞书推送失败(报价" + quoteSentCount + "/" + typeTexts.size()
+                        + "成功/聊天记录" + (chatSent ? "成功" : "失败") + ")";
             }
-            log.info("微信自动录入Offer已推送飞书待跟进: chat={} localId={} 料号={}",
-                    anchor.getName(), anchor.getLocalId(), selectedPartNumbers);
+            log.info("微信自动录入Offer已按产品类型推送飞书待跟进: chat={} localId={} 类型={} 料号={}",
+                    anchor.getName(), anchor.getLocalId(), typeTexts.keySet(), selectedPartNumbers);
             return "";
         } catch (Exception e) {
             log.warn("微信自动录入Offer待跟进推送异常(不影响已入库Offer): chat={} localId={}",
@@ -1677,6 +1689,19 @@ public class WeChatGatewayService {
     private String clipFeishuText(String text, int max) {
         String value = StringUtils.trimToEmpty(text);
         return value.length() <= max ? value : value.substring(0, max) + "…";
+    }
+
+    private int countOfferRows(String text) {
+        if (text == null || text.isEmpty()) {
+            return 0;
+        }
+        int count = 0;
+        for (String line : text.split("\\R")) {
+            if (line.contains("\t") && !line.startsWith("Part No.")) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private WeChatMessage firstRetryableEntryMember(EntryGroup group, List<String> cats) {

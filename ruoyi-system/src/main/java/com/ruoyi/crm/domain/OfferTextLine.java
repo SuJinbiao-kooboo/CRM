@@ -8,6 +8,7 @@ public class OfferTextLine {
     private String partNumber;
     private Integer quantity;
     private String brand;
+    private String productType;
     private Double price;
     private String supplierCode;
     private String productDetail;

@@ -1324,6 +1324,7 @@ def cmd_forward_send(args):
     except (TypeError, ValueError):
         chunk = 9
     verify = bool(cfg.get("verify", False))
+    dry_run = bool(cfg.get("dry_run", False))
     if not source or not text or not targets:
         emit({"ok": False, "status": "BAD_TARGETS", "message": "source_chat/text/targets 不能为空",
               "sent": [], "failed": [], "skipped": []})
@@ -1395,15 +1396,20 @@ def cmd_forward_send(args):
                   "message": "UIA 驱动不可用，无法转发消息",
                   "sent": [], "failed": [], "skipped": []})
             return
-        _install_forward_hint_fallback(ops, _forward_search_hints(db, targets))
+        hints = _forward_search_hints(db, targets)
         r = ops.forward(targets, chat=source, match=wx._match_key(text),
-                        chunk=chunk, verify=verify)
+                        chunk=chunk, verify=verify, dry_run=dry_run, hints=hints)
         sent = list(r.get("sent") or [])
         failed = list(r.get("failed") or [])
         skipped = list(r.get("skipped") or [])
         reason = str(r.get("reason") or "")
         low = reason.lower()
-        if r.get("ok") and not failed and not skipped:
+        if not sent and skipped and not failed:
+            status = "TARGET_NOT_FOUND"
+            detail = "未找到目标: " + "；".join(
+                "%s(%s)" % (s.get("name"), s.get("reason"))
+                for s in skipped if isinstance(s, dict))
+        elif r.get("ok") and not failed and not skipped:
             status = "OK"
         elif sent:
             status = "PARTIAL"
@@ -1422,7 +1428,7 @@ def cmd_forward_send(args):
                 len(sent), len(targets),
                 "；".join("%s(%s)" % (s.get("name"), s.get("reason"))
                          for s in skipped if isinstance(s, dict)))
-        else:
+        elif status != "TARGET_NOT_FOUND":
             detail = reason or ("成功 %d/%d" % (len(sent), len(targets)))
         emit({"ok": status == "OK", "status": status,
               "message": detail,

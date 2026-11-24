@@ -1737,6 +1737,7 @@ public class WeChatOfferTaskService {
                 || "NO_PICKER".equalsIgnoreCase(status)
                 || "COUNT_MISMATCH".equalsIgnoreCase(status)
                 || "BAD_TARGETS".equalsIgnoreCase(status)
+                || "TARGET_NOT_FOUND".equalsIgnoreCase(status)
                 || "PARTIAL".equalsIgnoreCase(status)
                 || "UNAVAILABLE".equalsIgnoreCase(status);
     }

@@ -51,7 +51,7 @@ public class DeepSeekAiService {
 
     private static final String DICT_PRODUCT_TYPE = "crm_product_type";
     private static final String DICT_PRODUCT_BRAND = "crm_product_brand";
-    private static final String DEFAULT_PRODUCT_TYPES = "SSD、HDD、RAM、CPU、GPU、Motherboard、颗粒、其他";
+    private static final String DEFAULT_PRODUCT_TYPES = "SSD、HDD、RAM、CPU、GPU、Motherboard、颗粒、光模块、其他";
     private static final String DEFAULT_PRODUCT_BRANDS = "Samsung、Intel、NVIDIA、AMD、Western Digital、Seagate、Micron、SK hynix、Solidigm、Kingston、Crucial、SanDisk、Kioxia";
 
     /** 会话复用开关参数键：1=启用（有效期内复用同一会话上下文）；0=每次新建会话 */
@@ -88,7 +88,7 @@ public class DeepSeekAiService {
             "{\"items\":[{\"brand\":\"\",\"partNumber\":\"\",\"model\":\"\",\"spec\":\"\",\"quantity\":null,\"price\":null,\"currency\":\"USD\",\"dc\":\"\",\"coo\":\"\",\"deliveryTime\":\"\",\"productType\":\"\",\"usageSegment\":\"\",\"productDetail\":\"\",\"remark\":\"\"}]}",
             "",
             "规则：",
-            "1. 每条报价一行；同一料号不同价格、数量或成色必须分行，禁止合并、遗漏。缺货/没货/无货/no stock/out of stock不生成行。",
+            "1. 每条报价一行；同一料号不同价格、数量或成色必须分行，禁止合并、遗漏。只有当内容仅表示无库存、且没有给出价格或数量（如单独回复“缺货”“没货”“no stock”）时才不生成行；若同时给出了价格或数量（如“缺货 offer: MMS4X00-NS400 500pcs $950”这种缺货报价/期货报价），必须照常生成物料行，并在remark标注“缺货”。",
             "2. 只提取原文或已确认型号支持的信息，禁止编造。字符串缺失填\"\"，数量/价格缺失填null。",
             "3. partNumber是唯一料号，不改写、不截断。CPU料号可能很短（如6338）；S-Spec（SRMM0、SA4R9）、MM#（FJ80/CL80/FH80/PK80/DC80/CM80开头）等辅助码不能当料号，也不能和型号用斜杠或空格拼在一起。",
             "4. quantity取整数：1k=1000，500+=500，40pcs=40。price只取数字，去掉货币符号；currency原文非USD时填代码（如CNY、EUR），否则USD。",
@@ -96,7 +96,7 @@ public class DeepSeekAiService {
             "6. productType按文末【产品类型候选】选择；根据料号前缀、描述判断，无法确定填“其他”。",
             "7. spec：SSD/HDD/RAM/颗粒必须写容量；HDD补接口、转速、尺寸，SSD补接口、形态，RAM补代际、速率、模组，颗粒补容量；CPU/GPU无明确规格可留空。productDetail写简短准确的型号和关键规格，不确定时用原文。",
             "8. brand优先使用文末【品牌候选】中的标准名称；候选外的品牌保留原文，不编造。",
-            "9. usageSegment只能是“服务器”或“消费级”。服务器：Xeon/EPYC、RDIMM/LRDIMM/ECC Registered内存、企业级SSD/HDD、U.2/SAS/E1.S/E3.S、数据中心GPU、服务器主板/网卡/Raid卡等；消费级：桌面或笔记本Core/Ryzen、GeForce/Radeon、UDIMM/SODIMM、消费级SSD/HDD、eMMC/LPDDR、USB移动存储等。根据料号、型号、规格判断；无法完全确定时按产品实际定位选最接近的一项，不得留空。",
+            "9. usageSegment只能是“服务器”或“消费级”。服务器：Xeon/EPYC、RDIMM/LRDIMM/ECC Registered内存、企业级SSD/HDD、U.2/SAS/E1.S/E3.S、数据中心GPU、服务器主板/网卡/Raid卡、数据中心光模块（QSFP/QSFP-DD/OSFP/SFP+等）等；消费级：桌面或笔记本Core/Ryzen、GeForce/Radeon、UDIMM/SODIMM、消费级SSD/HDD、eMMC/LPDDR、USB移动存储等。根据料号、型号、规格判断；无法完全确定时按产品实际定位选最接近的一项，不得留空。",
             "",
             "料号特例：",
             "- AMD EPYC：EPYC9015/100-000001553 → partNumber=9015，model=EPYC 9015，OPN 100-000001553放productDetail。",
@@ -104,7 +104,7 @@ public class DeepSeekAiService {
             "- WD：0F62796-WUH722424ALE6L4 → partNumber=WUH722424ALE6L4；0F内部编码不作料号。",
             "- Samsung SSD：能确认系列时model写PM1655/PM1653/PM893/PM9A3/PM9A1，partNumber保留完整SKU；MZILG1T6/MZILG3T2→PM1655，MZILG960/MZILG1T9/MZILG3T8/MZILG7T6/MZILG15T/MZILG30T→PM1653。",
             "- NVIDIA：5090/RTX5090/RTX 5090（含涡轮、品牌、OC等）→partNumber=RTX 5090 32G，model=RTX 5090，spec=32GB GDDR7；PRO 6000 Server Edition/服务器版→PRO 6000 SE 96G / RTX PRO 6000 SE；Workstation Edition/工作站版→PRO 6000 WS 96G / RTX PRO 6000 WS；只写PRO 6000时保持PRO 6000，不猜SE/WS；5090D、5090D V2、PRO 6000D、MAX-Q保持原样。",
-            "",
+            "- 光模块/收发器：完整型号原样作partNumber（如MMS4X00-NS400、QSFP-28-100G-SR4、SFP+ 10G-SR），不截断、不拆成速率和接口，不要和数量/价格拼在一起；productType=光模块，model保留原文型号，spec写速率与封装（如400G QSFP-DD）；品牌按原文，未写品牌时按型号判断（如MMS开头为NVIDIA），无法确定填空字符串。",
             "输出前二次检查（必须逐行执行）：",
             "1. partNumber 只能是一个 CPU 型号；若出现“/S...”后缀、独立 S-Spec、或 FJ80/CL80/FH80/PK80/DC80/CM80 开头的 MM#，必须删掉这些辅助码，只保留前面的型号，并把辅助码移到 productDetail。",
             "2. 换行后的 MM# 属于上一行同一个 CPU，但绝不能把它并入 partNumber；换行后的数量也不能并入料号。",

@@ -247,7 +247,16 @@ public class WeChatPartyService {
             if ("全部产品".equals(direction) || "ALL".equalsIgnoreCase(direction)) {
                 return true;
             }
-            if (wanted.contains(direction)) {
+            if (containsIgnoreCase(wanted, direction)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean containsIgnoreCase(Set<String> values, String target) {
+        for (String value : values) {
+            if (value != null && value.equalsIgnoreCase(target)) {
                 return true;
             }
         }
@@ -266,7 +275,11 @@ public class WeChatPartyService {
             tokens.add("服务器SSD");
             tokens.add("消费级SSD");
             if (!normalizedBrand.isEmpty()) {
-                tokens.add("SSD-" + normalizedBrand);
+                for (String brandToken : ssdBrandTokens(normalizedBrand)) {
+                    tokens.add("服务器SSD-" + brandToken);
+                    tokens.add("消费级SSD-" + brandToken);
+                    tokens.add("SSD-" + brandToken);
+                }
             }
         }
         if (type.contains("CPU")) {
@@ -366,11 +379,28 @@ public class WeChatPartyService {
         if (value.contains("KIOXIA")) return "Kioxia";
         if (value.contains("SANDISK")) return "SanDisk";
         if (value.contains("YMTC") || value.contains("长江存储")) return "YMTC";
+        if (value.contains("SOLIDIGM")) return "Solidigm";
+        if (value.contains("INTEL")) return "Intel";
         if (value.contains("SEAGATE")) return "Seagate";
         if (value.contains("TOSHIBA")) return "Toshiba";
         if (value.contains("WESTERN") || value.equals("WD")) return "WD";
         if (value.contains("NVIDIA") || value.contains("NVIDA")) return "Nvida";
         if (value.contains("AMD")) return "AMD";
         return StringUtils.substring(value, 0, 32);
+    }
+
+    /** SSD 品牌别名：Intel SSD 业务已并入 Solidigm，两个品牌按同一供货范围匹配。 */
+    private List<String> ssdBrandTokens(String brand) {
+        List<String> values = new ArrayList<>();
+        values.add(brand);
+        if ("Intel".equalsIgnoreCase(brand) || "Solidigm".equalsIgnoreCase(brand)) {
+            if (!"Intel".equalsIgnoreCase(brand)) {
+                values.add("Intel");
+            }
+            if (!"Solidigm".equalsIgnoreCase(brand)) {
+                values.add("Solidigm");
+            }
+        }
+        return values;
     }
 }

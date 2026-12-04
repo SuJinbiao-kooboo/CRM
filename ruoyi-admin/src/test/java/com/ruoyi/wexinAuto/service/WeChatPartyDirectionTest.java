@@ -19,6 +19,22 @@ public class WeChatPartyDirectionTest {
         assertTrue(!service.matchesDirection("买Switch", unknown, "买"), "未识别类型不应匹配具体产品方向");
         Set<String> other = service.directionTokens("其他", null);
         assertTrue(other.isEmpty(), "其他类型仍走人工复核");
+        Set<String> intelSsd = service.directionTokens("SSD", "Intel");
+        assertTrue(service.matchesDirection("卖服务器SSD-Solidigm", intelSsd, "卖"),
+                "Intel SSD 应匹配 Solidigm 供应商");
+        assertTrue(service.matchesDirection("卖服务器SSD-Intel", intelSsd, "卖"),
+                "Intel SSD 应匹配 Intel 供应商");
+        assertTrue(!service.matchesDirection("买服务器SSD-Solidigm", intelSsd, "卖"),
+                "买方方向不应匹配供应商询价");
+        Set<String> solidigmSsd = service.directionTokens("SSD", "Solidigm");
+        assertTrue(service.matchesDirection("卖服务器SSD-Intel", solidigmSsd, "卖"),
+                "Solidigm SSD 应匹配 Intel 供应商");
+        Set<String> samsungSsd = service.directionTokens("SSD", "Samsung");
+        assertTrue(service.matchesDirection("卖服务器SSD-Samsung", samsungSsd, "卖"),
+                "服务器SSD-品牌方向应匹配");
+        Set<String> kingstonSsd = service.directionTokens("SSD", "Kingston");
+        assertTrue(service.matchesDirection("卖服务器SSD-Kingston", kingstonSsd, "卖"),
+                "品牌比较应忽略大小写");
         System.out.println("WeChatPartyDirectionTest PASSED");
     }
 

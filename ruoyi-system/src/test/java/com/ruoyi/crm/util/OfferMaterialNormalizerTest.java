@@ -15,6 +15,7 @@ public class OfferMaterialNormalizerTest {
         testQueryToken();
         testMixedNewAndPulled();
         testIntelCpuSspec();
+        testIntelSsdBrand();
         System.out.println("OfferMaterialNormalizerTest PASSED");
     }
 
@@ -73,6 +74,27 @@ public class OfferMaterialNormalizerTest {
                 "4510 71pcs 拆 800USD 94pcs 新 830USD");
         eq("4510拆", pulled.get("partNumber"), "拆/新混合-拆机行");
         eq("4510", brandNew.get("partNumber"), "拆/新混合-全新行");
+    }
+
+    private static void testIntelSsdBrand() {
+        Map<String, Object> solidigm = item("SSDSC2KB960GZ1Z", "", "", "SSD");
+        List<Map<String, Object>> items = new ArrayList<>();
+        items.add(solidigm);
+        OfferMaterialNormalizer.normalizeItems(items, "SSDSC2KB960GZ1Z 5");
+        eq("Solidigm", solidigm.get("brand"), "Intel SSD 未写品牌统一为 Solidigm");
+
+        Map<String, Object> explicit = item("SSDSC2KB960GZ1Z", "", "", "SSD");
+        List<Map<String, Object>> explicitItems = new ArrayList<>();
+        explicitItems.add(explicit);
+        OfferMaterialNormalizer.normalizeItems(explicitItems, "Intel SSDSC2KB960GZ1Z 5");
+        eq("Intel", explicit.get("brand"), "原文明确 Intel 时保留 Intel");
+
+        Map<String, Object> d7 = item("SSDPF2KX038T1", "", "", "");
+        List<Map<String, Object>> d7Items = new ArrayList<>();
+        d7Items.add(d7);
+        OfferMaterialNormalizer.normalizeItems(d7Items, "SSDPF2KX038T1 3.84T");
+        eq("Solidigm", d7.get("brand"), "D7 系列也归 Solidigm");
+        eq("SSD", d7.get("productType"), "空类型补 SSD");
     }
 
     private static void testIntelCpuSspec() {

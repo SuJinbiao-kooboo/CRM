@@ -28,6 +28,8 @@ public final class OfferMaterialNormalizer {
     private static final Pattern WD_MODEL = Pattern.compile("(?i)^W(?:UH|US|D)[A-Z0-9]{8,}$");
     private static final Pattern SAMSUNG_SERIES = Pattern.compile(
             "(?i)\\bPM\\s*-?\\s*(1653|1655|9A3|9A1|893A?|1743|983|883|863)\\b");
+    /** Intel 系 SSD 料号：SSDSC/SSDPE/SSDPF 等；Intel SSD 业务已并入 Solidigm，品牌按 Solidigm 录入。 */
+    private static final Pattern INTEL_SSD_PART = Pattern.compile("^SSD[PS][A-Z0-9]");
     /** 紧凑报价行：6336Y---1480 / 6326--850，前面是 Intel/AMD CPU 短型号，后面是价格。 */
     private static final Pattern CPU_COMPACT_QUOTE = Pattern.compile(
             "^(\\d{4}[A-Z]{0,2})\\s*(?:-{2,}|—{2,}|–{2,}|：|:)\\s*(?:USD|CNY|RMB|\\$|¥|€)?\\s*"
@@ -251,6 +253,18 @@ public final class OfferMaterialNormalizer {
             type = "SSD";
             if (model.isEmpty() || model.equalsIgnoreCase(pn) || !containsIgnoreCase(model, samsungSeries)) {
                 model = samsungSeries;
+            }
+        }
+
+        if (isIntelSsdPartNumber(pn)) {
+            String brand = str(item.get("brand"));
+            if ((brand.isEmpty() || "Intel".equalsIgnoreCase(brand))
+                    && !explicitIntelSameLine(sourceContent, pn)) {
+                put(item, "brand", "Solidigm");
+                if (type.isEmpty()) {
+                    put(item, "productType", "SSD");
+                    type = "SSD";
+                }
             }
         }
 
@@ -790,6 +804,28 @@ public final class OfferMaterialNormalizer {
                 "(?i)(^|\\s)(?:CLEAN\\s+PULL|PULLED|PULL|RENEWED|RENEW|REFURBISHED|REFURB|USED|CP)(?=\\s|$)", " ");
         result = result.replaceAll("拆(?:机|新|箱|件|封)?|二手", "");
         return result.replaceAll("\\s+", " ").trim();
+    }
+
+    private static boolean isIntelSsdPartNumber(String pn) {
+        return pn != null && INTEL_SSD_PART.matcher(pn.toUpperCase(Locale.ROOT)).find();
+    }
+
+    /** 原文同一行同时出现料号和 Intel/英特尔时，尊重原文品牌，不强制改为 Solidigm。 */
+    private static boolean explicitIntelSameLine(String sourceContent, String pn) {
+        if (sourceContent == null || pn == null) {
+            return false;
+        }
+        String upperPn = pn.toUpperCase(Locale.ROOT).replace("拆", "");
+        if (upperPn.isEmpty()) {
+            return false;
+        }
+        for (String line : sourceContent.split("\\r?\\n")) {
+            String upper = line.toUpperCase(Locale.ROOT);
+            if ((upper.contains("INTEL") || line.contains("英特尔")) && upper.contains(upperPn)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String str(Object value) {

@@ -3,6 +3,7 @@ package com.ruoyi.wexinAuto.service;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ruoyi.common.exception.ServiceException;
+import com.ruoyi.common.utils.sign.Md5Utils;
 import com.ruoyi.common.utils.SecurityUtils;
 import com.ruoyi.crm.domain.CrmOffer;
 import com.ruoyi.crm.domain.CrmSupplier;
@@ -58,10 +59,12 @@ public class WeChatOfferTaskService {
     public static final String TASK_CUSTOMER_REPLY = "CUSTOMER_REPLY";
     public static final String TASK_CUSTOMER_PUSH = "CUSTOMER_PUSH";
     public static final String TASK_MANUAL_SEND = "MANUAL_SEND";
+    public static final String TASK_SUPPLIER_GOOD_OFFER = "SUPPLIER_GOOD_OFFER";
     public static final String TASK_UNMAPPED_CHAT = "UNMAPPED_CHAT";
     public static final String TASK_SOURCE_AUTO = "消息自动";
     public static final String TASK_SOURCE_MANUAL = "人工手动";
     public static final String TASK_SOURCE_AUTO_INQUIRY_OFFER = "自动询Offer";
+    public static final String TASK_SOURCE_GOOD_OFFER = "好价Offer";
     public static final String STATUS_PENDING_APPROVAL = "PENDING_APPROVAL";
     public static final String STATUS_APPROVED = "APPROVED_PENDING_SEND";
     public static final String STATUS_SENT = "SENT";
@@ -78,6 +81,8 @@ public class WeChatOfferTaskService {
     private static final int MANUAL_CONTENT_MAX_LENGTH = 100000;
     private static final String AUTO_INQUIRY_SOURCE_USERNAME = "AUTO_INQUIRY_OFFER";
     private static final String AUTO_INQUIRY_OPERATOR = "auto_inquiry_offer";
+    private static final String GOOD_OFFER_SOURCE_USERNAME = "GOOD_OFFER";
+    private static final String GOOD_OFFER_OPERATOR = "good_offer";
     private static final AtomicLong MANUAL_SEQUENCE =
             new AtomicLong(System.currentTimeMillis() * 1000L);
 
@@ -372,6 +377,127 @@ public class WeChatOfferTaskService {
         out.put("message", "自动询Offer任务完成：创建 " + taskIds.size() + " 条，重复跳过 "
                 + duplicateCount + " 条，状态为待审批");
         return out;
+    }
+
+    /**
+     * 好价Offer定时推送：内容完全相同的多个供应商合并为一条任务，发送目标合并去重。
+     *
+     * <p>审批状态读取供应商列表“自动审批”：所有合并供应商都开启时才自动审批，否则保持待审批。
+     * sourceLocalId 使用本次执行时刻 yyyyMMddHHmm，pnNormalized 使用内容摘要，
+     * 配合唯一键保证同一分钟同一内容只入库一次。</p>
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> createSupplierGoodOfferTask(List<CrmSupplier> suppliers, String content, String runKey) {
+        if (suppliers == null || suppliers.isEmpty()) {
+            throw new ServiceException("供应商不能为空");
+        }
+        String normalizedContent = StringUtils.trimToEmpty(content);
+        if (normalizedContent.isEmpty()) {
+            throw new ServiceException("好价Offer内容不能为空");
+        }
+        if (normalizedContent.length() > MANUAL_CONTENT_MAX_LENGTH) {
+            throw new ServiceException("好价Offer内容超过" + MANUAL_CONTENT_MAX_LENGTH + "个字符，请缩小规则范围");
+        }
+        String timeKey = StringUtils.trimToEmpty(runKey);
+        if (!timeKey.matches("\\d{8,14}")) {
+            throw new ServiceException("好价Offer执行标识必须为yyyyMMddHHmm");
+        }
+
+        Map<String, WeChatTaskTarget> targetMap = new LinkedHashMap<>();
+        List<String> supplierCodes = new ArrayList<>();
+        boolean autoApprove = true;
+        for (CrmSupplier supplier : suppliers) {
+            if (supplier == null || supplier.getId() == null) {
+                throw new ServiceException("供应商不能为空");
+            }
+            if (supplier.getStatus() == null || supplier.getStatus() != 1
+                    || StringUtils.isBlank(supplier.getSupplierCode())
+                    || partyService.isUnlinkedSupplier(supplier)) {
+                throw new ServiceException("供应商不可用：" + StringUtils.defaultString(supplier.getSupplierName()));
+            }
+            supplierCodes.add(supplier.getSupplierCode());
+            autoApprove = autoApprove
+                    && supplier.getAutoApprove() != null && supplier.getAutoApprove() == 1;
+            for (String group : partyService.groups(supplier.getPurchaseGroup())) {
+                String targetName = StringUtils.trimToEmpty(group);
+                if (targetName.isEmpty()) {
+                    continue;
+                }
+                requireTargetFieldLength("群名", targetName);
+                targetMap.putIfAbsent(targetName, new WeChatTaskTarget(targetName,
+                        supplier.getSupplierCode(), supplier.getSupplierName()));
+            }
+        }
+        List<WeChatTaskTarget> targets = new ArrayList<>(targetMap.values());
+        if (targets.isEmpty()) {
+            throw new ServiceException("合并供应商未配置采购群");
+        }
+        validateTargets(targets);
+
+        String taskKey = GOOD_OFFER_SOURCE_USERNAME + "_" + Md5Utils.hash(normalizedContent);
+        WeChatOfferTask task = new WeChatOfferTask();
+        task.setSourceUsername(GOOD_OFFER_SOURCE_USERNAME);
+        task.setSourceLocalId(Long.parseLong(timeKey));
+        task.setSourceMessageTime(new Date());
+        task.setSourceCategory("OTHER");
+        task.setTaskSource(TASK_SOURCE_GOOD_OFFER);
+        task.setTaskType(TASK_SUPPLIER_GOOD_OFFER);
+        task.setSendType("WECHAT");
+        task.setDeliveryMode(DELIVERY_FORWARD);
+        task.setOriTarget("好价Offer（采购群）");
+        task.setOriMsg(normalizedContent);
+        task.setPnOriginal(taskKey);
+        task.setPnNormalized(taskKey);
+        task.setQty(0);
+        try {
+            task.setSendTarget(jackson.writeValueAsString(targets));
+        } catch (Exception e) {
+            throw new ServiceException("发送目标序列化失败");
+        }
+        task.setSendTargetSuccess("[]");
+        task.setSendContent(normalizedContent);
+        task.setHandleStatus(STATUS_PENDING_APPROVAL);
+        task.setSendAttempts(0);
+        task.setRemark(clip("好价Offer，合并供应商 " + suppliers.size() + " 家（"
+                + String.join(",", supplierCodes) + "），采购群 " + targets.size() + " 个", 900));
+        task.setCreateBy(GOOD_OFFER_OPERATOR);
+        task.setUpdateBy(GOOD_OFFER_OPERATOR);
+
+        boolean inserted = taskMapper.insertTaskIgnore(task) > 0 && task.getId() != null;
+        if (inserted && autoApprove) {
+            WeChatOfferTask approval = new WeChatOfferTask();
+            approval.setId(task.getId());
+            approval.setHandleStatus(STATUS_APPROVED);
+            approval.setOfferPrice(task.getOfferPrice());
+            approval.setSendTarget(task.getSendTarget());
+            approval.setSendContent(task.getSendContent());
+            approval.setApprovalReason("供应商自动审批");
+            approval.setApprovedBy(GOOD_OFFER_OPERATOR);
+            approval.setApprovedAt(new Date());
+            approval.setUpdateBy(GOOD_OFFER_OPERATOR);
+            taskMapper.updateApproval(approval);
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("supplierCount", suppliers.size());
+        out.put("supplierCodes", supplierCodes);
+        out.put("created", inserted ? 1 : 0);
+        out.put("duplicates", inserted ? 0 : 1);
+        out.put("taskId", inserted ? task.getId() : null);
+        out.put("targetCount", targets.size());
+        out.put("handleStatus", inserted && autoApprove ? STATUS_APPROVED : STATUS_PENDING_APPROVAL);
+        out.put("autoApprove", autoApprove);
+        return out;
+    }
+
+    /** 单供应商入口保留给人工补发场景，内部走统一的合并逻辑。 */
+    public Map<String, Object> createSupplierGoodOfferTask(CrmSupplier supplier, String content, String runKey) {
+        if (supplier == null) {
+            throw new ServiceException("供应商不能为空");
+        }
+        List<CrmSupplier> suppliers = new ArrayList<>();
+        suppliers.add(supplier);
+        return createSupplierGoodOfferTask(suppliers, content, runKey);
     }
 
     private String normalizeManualGroupSide(String groupSide) {
@@ -1274,7 +1400,9 @@ public class WeChatOfferTaskService {
         }
         int maxAttempts = Math.max(1, config.integer("taskSendMaxAttempts", 3));
         int scanMax = Math.max(1, Math.min(500, config.integer("taskSendScanBatchSize", 50)));
-        List<WeChatOfferTask> candidates = taskMapper.selectSendCandidates(maxAttempts, scanMax);
+        int maxAgeMin = Math.max(1, config.integer("taskSendMaxAgeMin", 120));
+        out.put("maxAgeMin", maxAgeMin);
+        List<WeChatOfferTask> candidates = taskMapper.selectSendCandidates(maxAttempts, scanMax, maxAgeMin);
         List<WeChatOfferTask> directPending = new ArrayList<>();
         List<WeChatOfferTask> forwardPending = new ArrayList<>();
         for (WeChatOfferTask task : candidates) {
@@ -1789,7 +1917,8 @@ public class WeChatOfferTaskService {
             }
         }
         for (SendGroup group : groups.values()) {
-            if (TASK_MANUAL_SEND.equals(group.taskType)) {
+            if (TASK_MANUAL_SEND.equals(group.taskType)
+                    || TASK_SUPPLIER_GOOD_OFFER.equals(group.taskType)) {
                 LinkedHashSet<String> contents = new LinkedHashSet<>();
                 group.tasks.sort(Comparator.comparing(WeChatOfferTask::getId));
                 for (WeChatOfferTask task : group.tasks) {

@@ -33,6 +33,8 @@ public interface CrmSupplierMapper {
     List<CrmSupplier> selectAllForWeChat();
     /** 开启自动询Offer、启用且配置了销售群的供应商。 */
     List<CrmSupplier> selectAutoInquiryOfferSuppliers();
+    /** 好价Offer推送对象：启用、合作等级S/A/B、有合作方向且配置了采购群的供应商。 */
+    List<CrmSupplier> selectGoodOfferSuppliers();
     /** 记录微信自动录入来源对象；按供应商+聊天对象+发言人幂等去重。 */
     int upsertWeChatSource(@Param("supplierId") Long supplierId,
                            @Param("chatName") String chatName,

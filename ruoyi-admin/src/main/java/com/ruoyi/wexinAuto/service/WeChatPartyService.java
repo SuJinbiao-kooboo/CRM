@@ -2,6 +2,7 @@ package com.ruoyi.wexinAuto.service;
 
 import com.ruoyi.crm.domain.CrmSupplier;
 import com.ruoyi.crm.mapper.CrmSupplierMapper;
+import com.ruoyi.crm.util.SupplierDirectionUtils;
 import com.ruoyi.wexinAuto.config.WeChatAutomationConfig;
 import com.ruoyi.wexinAuto.model.PartyMatch;
 import org.apache.commons.lang3.StringUtils;
@@ -171,6 +172,8 @@ public class WeChatPartyService {
         if (wanted.isEmpty()) {
             return out;
         }
+        String side = "sales".equalsIgnoreCase(groupField)
+                ? SupplierDirectionUtils.SELL : SupplierDirectionUtils.BUY;
         for (CrmSupplier supplier : supplierMapper.selectAllForWeChat()) {
             if (isUnlinkedSupplier(supplier)) {
                 continue;
@@ -184,7 +187,7 @@ public class WeChatPartyService {
             }
             String groups = "sales".equalsIgnoreCase(groupField)
                     ? supplier.getSalesGroup() : supplier.getPurchaseGroup();
-            if (groups(groups).isEmpty() || !matchesDirection(supplier.getCooperationDirection(), wanted)) {
+            if (groups(groups).isEmpty() || !matchesDirection(supplier.getCooperationDirection(), wanted, side)) {
                 continue;
             }
             out.add(supplier);
@@ -225,12 +228,23 @@ public class WeChatPartyService {
     }
 
     public boolean matchesDirection(String supplierDirections, Set<String> wanted) {
+        return matchesDirection(supplierDirections, wanted, null);
+    }
+
+    /**
+     * 合作方向按“买/卖”分边后匹配产品范围：销售群/供应商询价只找含“卖”的方向，
+     * 采购群/客户推送只找含“买”的方向；传空 side 时保持旧行为。
+     */
+    public boolean matchesDirection(String supplierDirections, Set<String> wanted, String side) {
         if (wanted == null || wanted.isEmpty()) {
             return false;
         }
         for (String raw : split(supplierDirections)) {
-            String direction = normalizeDirection(raw);
-            if ("全部产品".equals(direction)) {
+            if (StringUtils.isNotBlank(side) && !SupplierDirectionUtils.hasSide(raw, side)) {
+                continue;
+            }
+            String direction = SupplierDirectionUtils.stripTradeSide(raw);
+            if ("全部产品".equals(direction) || "ALL".equalsIgnoreCase(direction)) {
                 return true;
             }
             if (wanted.contains(direction)) {
@@ -243,13 +257,12 @@ public class WeChatPartyService {
     public Set<String> directionTokens(String productType, String brand) {
         Set<String> tokens = new LinkedHashSet<>();
         String type = StringUtils.trimToEmpty(productType).toUpperCase(Locale.ROOT);
-        if (type.isEmpty()) {
+        if (type.isEmpty() || "其他".equals(type) || "未知".equals(type)
+                || "OTHER".equals(type) || "UNKNOWN".equals(type)) {
             return tokens;
         }
         String normalizedBrand = normalizeBrand(brand);
-        boolean recognized = false;
         if (type.contains("SSD")) {
-            recognized = true;
             tokens.add("服务器SSD");
             tokens.add("消费级SSD");
             if (!normalizedBrand.isEmpty()) {
@@ -257,12 +270,10 @@ public class WeChatPartyService {
             }
         }
         if (type.contains("CPU")) {
-            recognized = true;
             tokens.add("服务器CPU");
             tokens.add("消费级CPU");
         }
         if (type.contains("RAM") || type.contains("MEMORY")) {
-            recognized = true;
             tokens.add("消费级RAM");
             if (!normalizedBrand.isEmpty()) {
                 tokens.add("服务器RAM-" + normalizedBrand);
@@ -271,7 +282,6 @@ public class WeChatPartyService {
             }
         }
         if (type.contains("HDD")) {
-            recognized = true;
             if (!normalizedBrand.isEmpty()) {
                 tokens.add("HDD-" + normalizedBrand);
             } else {
@@ -279,7 +289,6 @@ public class WeChatPartyService {
             }
         }
         if (type.contains("GPU") || type.contains("显卡")) {
-            recognized = true;
             if ("Nvida".equals(normalizedBrand) || "AMD".equals(normalizedBrand)) {
                 tokens.add("显卡-" + normalizedBrand);
             } else {
@@ -287,9 +296,28 @@ public class WeChatPartyService {
                 tokens.add("显卡-AMD");
             }
         }
-        if (recognized) {
-            tokens.add("全部产品");
+        if (type.contains("MOTHERBOARD") || type.contains("主板")) {
+            tokens.add("Motherboard");
+            tokens.add("主板");
         }
+        if (type.contains("NETWORKCARD") || type.contains("网卡")) {
+            tokens.add("NetworkCard");
+            tokens.add("网卡");
+        }
+        if (type.equals("IC") || type.contains("芯片")) {
+            tokens.add("IC");
+            tokens.add("芯片");
+        }
+        if (type.contains("RAIDCARD") || type.contains("RAID卡")) {
+            tokens.add("RaidCard");
+            tokens.add("Raid卡");
+        }
+        if (type.contains("光模块") || type.contains("OPTICAL")) {
+            tokens.add("光模块");
+            tokens.add("OpticalModule");
+        }
+        // 未列出的产品类型不再直接放弃，保留全部产品令牌，让买卖ALL等全品类方向仍可匹配。
+        tokens.add("全部产品");
         return tokens;
     }
 
@@ -325,11 +353,6 @@ public class WeChatPartyService {
             }
         }
         return values;
-    }
-
-    private String normalizeDirection(String raw) {
-        String value = StringUtils.trimToEmpty(raw);
-        return value.startsWith("卖") ? value.substring(1) : value;
     }
 
     private String normalizeBrand(String raw) {

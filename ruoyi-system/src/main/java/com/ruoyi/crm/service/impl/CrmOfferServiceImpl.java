@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 import cn.hutool.core.date.DateUtil;
@@ -42,6 +43,7 @@ import com.ruoyi.crm.service.ICrmSupplierService;
 import com.ruoyi.common.utils.SecurityUtils;
 import com.ruoyi.crm.util.OfferMaterialNormalizer;
 import com.ruoyi.crm.util.OfferNoStockUtils;
+import com.ruoyi.crm.util.OfferProductTypeUtils;
 import com.ruoyi.crm.util.PnUtils;
 import com.ruoyi.crm.util.OfferTextFormatter;
 import org.apache.commons.lang3.StringUtils;
@@ -987,30 +989,9 @@ public class CrmOfferServiceImpl implements ICrmOfferService {
         }
     }
 
-    /** 分组内存在 CPU 类型报价时，复制 Offer 默认选中该料号。 */
+    /** 分组内任意一条报价是 CPU 类型时，复制 Offer 默认选中该料号。 */
     private boolean isCpuGroup(List<CrmOffer> offers) {
-        if (offers == null) {
-            return false;
-        }
-        for (CrmOffer offer : offers) {
-            String productType = offer.getProductType();
-            if (productType != null && !productType.trim().isEmpty()) {
-                return isCpuProductType(productType);
-            }
-        }
-        return false;
-    }
-
-    private boolean isCpuProductType(String productType) {
-        if (productType == null) {
-            return false;
-        }
-        for (String value : productType.split("[,，/、;；\\s]+")) {
-            if ("CPU".equalsIgnoreCase(value.trim())) {
-                return true;
-            }
-        }
-        return false;
+        return OfferProductTypeUtils.containsCpu(offers);
     }
 
     /** 复制去重key：品牌+料号（同品牌下相同料号视为同一物料） */
@@ -1109,13 +1090,66 @@ public class CrmOfferServiceImpl implements ICrmOfferService {
 
     @Override
     public String buildAiQueryCopyText(List<String> partNumbers, int days, List<String> extraFields) {
-        List<OfferTextLine> textRows = buildAiQueryCopyTextRows(partNumbers, days);
-        return OfferTextFormatter.formatSendText(textRows, true, normalizeCopyExtraFields(extraFields));
+        return buildCopyText(buildAiQueryCopyRows(partNumbers, days), extraFields);
     }
 
     @Override
     public Map<String, String> buildAiQueryCopyTextByProductType(List<String> partNumbers, int days, List<String> extraFields) {
-        List<OfferTextLine> textRows = buildAiQueryCopyTextRows(partNumbers, days);
+        return buildCopyTextByProductType(buildAiQueryCopyRows(partNumbers, days), extraFields);
+    }
+
+    @Override
+    public List<CrmOffer> selectGoodOfferRows(int days) {
+        List<Map<String, Object>> groups = todayCopyGroups(days);
+        if (groups == null || groups.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Set<String> allPartNumbers = new LinkedHashSet<>();
+        for (Map<String, Object> group : groups) {
+            String partNumber = str(group.get("partNumber")).toUpperCase();
+            if (!partNumber.isEmpty()) {
+                allPartNumbers.add(partNumber);
+            }
+        }
+        Map<String, Boolean> advantage = priceAdvantageBatch(new ArrayList<>(allPartNumbers), days);
+        List<String> selectedPartNumbers = new ArrayList<>();
+        for (Map<String, Object> group : groups) {
+            String partNumber = str(group.get("partNumber")).toUpperCase();
+            if (partNumber.isEmpty()) {
+                continue;
+            }
+            if (Boolean.TRUE.equals(group.get("cpu"))
+                    || Boolean.TRUE.equals(advantage.get(partNumber))) {
+                selectedPartNumbers.add(partNumber);
+            }
+        }
+        if (selectedPartNumbers.isEmpty()) {
+            return new ArrayList<>();
+        }
+        return buildAiQueryCopyRows(selectedPartNumbers, days);
+    }
+
+    @Override
+    public List<OfferTextLine> buildOfferTextLines(List<CrmOffer> rows) {
+        List<OfferTextLine> textRows = new ArrayList<>();
+        if (rows == null) {
+            return textRows;
+        }
+        for (CrmOffer o : rows) {
+            textRows.add(toOfferTextLine(o));
+        }
+        return textRows;
+    }
+
+    @Override
+    public String buildCopyText(List<CrmOffer> rows, List<String> extraFields) {
+        return OfferTextFormatter.formatSendText(buildOfferTextLines(rows), true,
+                normalizeCopyExtraFields(extraFields));
+    }
+
+    @Override
+    public Map<String, String> buildCopyTextByProductType(List<CrmOffer> rows, List<String> extraFields) {
+        List<OfferTextLine> textRows = buildOfferTextLines(rows);
         List<String> extras = normalizeCopyExtraFields(extraFields);
         Map<String, List<OfferTextLine>> byProductType = new TreeMap<>();
         for (OfferTextLine row : textRows) {
@@ -1131,8 +1165,8 @@ public class CrmOfferServiceImpl implements ICrmOfferService {
         return result;
     }
 
-    /** 一键复制/AI查询按料号取最低 Offer，装配为统一文本行。 */
-    private List<OfferTextLine> buildAiQueryCopyTextRows(List<String> partNumbers, int days) {
+    /** 一键复制/AI查询/好价推送按料号取最低 Offer，返回完整 Offer 行。 */
+    private List<CrmOffer> buildAiQueryCopyRows(List<String> partNumbers, int days) {
         if (days < 1 || days > 999) {
             throw new ServiceException("最近天数范围应为1-999天");
         }
@@ -1162,23 +1196,22 @@ public class CrmOfferServiceImpl implements ICrmOfferService {
         for (CrmOffer o : list) {
             dedup.putIfAbsent(str(o.getProductCode()).toUpperCase(), o);
         }
-        List<CrmOffer> rows = new ArrayList<>(dedup.values());
-        List<OfferTextLine> textRows = new ArrayList<>();
-        for (CrmOffer o : rows) {
-            OfferTextLine line = new OfferTextLine();
-            line.setPartNumber(o.getProductCode());
-            line.setQuantity(o.getQuantity());
-            line.setBrand(o.getProductBrand());
-            line.setProductType(o.getProductType());
-            line.setPrice(o.getPriceOffer());
-            line.setSupplierCode(o.getSupplierCode());
-            line.setProductDetail(o.getProductDetail());
-            line.setDeliveryTime(o.getDeliveryTime());
-            line.setDc(o.getDc());
-            line.setSpec(o.getSpec());
-            textRows.add(line);
-        }
-        return textRows;
+        return new ArrayList<>(dedup.values());
+    }
+
+    private OfferTextLine toOfferTextLine(CrmOffer o) {
+        OfferTextLine line = new OfferTextLine();
+        line.setPartNumber(o.getProductCode());
+        line.setQuantity(o.getQuantity());
+        line.setBrand(o.getProductBrand());
+        line.setProductType(o.getProductType());
+        line.setPrice(o.getPriceOffer());
+        line.setSupplierCode(o.getSupplierCode());
+        line.setProductDetail(o.getProductDetail());
+        line.setDeliveryTime(o.getDeliveryTime());
+        line.setDc(o.getDc());
+        line.setSpec(o.getSpec());
+        return line;
     }
 
     /** 额外字段白名单校验并按固定顺序排列（供应商编号→详情→交期→DC→规格）。 */

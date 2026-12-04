@@ -38,8 +38,10 @@ public interface WeChatOfferTaskMapper {
 
     int deleteTaskById(@Param("id") Long id);
 
-    List<WeChatOfferTask> selectSendCandidates(@Param("maxAttempts") int maxAttempts,
-                                               @Param("max") int max);
+    List<WeChatOfferTask> selectSendCandidates(
+            @Param("maxAttempts") int maxAttempts,
+            @Param("max") int max,
+            @Param("maxAgeMin") int maxAgeMin);
 
     List<WeChatOfferTask> selectApprovedForTarget(@Param("taskType") String taskType,
                                                   @Param("sendType") String sendType,

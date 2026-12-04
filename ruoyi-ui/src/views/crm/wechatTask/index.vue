@@ -457,12 +457,14 @@ export default {
         { value: 'CUSTOMER_REPLY', label: '客户回复' },
         { value: 'CUSTOMER_PUSH', label: '客户推送' },
         { value: 'MANUAL_SEND', label: '手工群发' },
+        { value: 'SUPPLIER_GOOD_OFFER', label: '好价Offer' },
         { value: 'UNMAPPED_CHAT', label: '未映射异常' }
       ],
       taskSources: [
         { value: '消息自动', label: '消息自动' },
         { value: '人工手动', label: '人工手动' },
-        { value: '自动询Offer', label: '自动询Offer' }
+        { value: '自动询Offer', label: '自动询Offer' },
+        { value: '好价Offer', label: '好价Offer' }
       ],
       queryParams: { pageNum: 1, pageSize: 20, pnKeyword: undefined, oriTarget: undefined, queryKeyword: undefined, taskType: undefined, handleStatus: undefined, taskSource: undefined, exceptionOnly: false, beginTime: undefined, endTime: undefined }
     }
@@ -806,6 +808,7 @@ export default {
       if (value === 'CUSTOMER_REPLY') return 'success'
       if (value === 'CUSTOMER_PUSH') return 'warning'
       if (value === 'MANUAL_SEND') return ''
+      if (value === 'SUPPLIER_GOOD_OFFER') return 'success'
       if (value === 'UNMAPPED_CHAT') return 'danger'
       return 'info'
     },

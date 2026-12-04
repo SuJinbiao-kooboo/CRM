@@ -5,6 +5,7 @@ import java.util.Map;
 import org.springframework.web.multipart.MultipartFile;
 import com.ruoyi.crm.domain.CrmOffer;
 import com.ruoyi.crm.domain.CrmOfferPriceMode;
+import com.ruoyi.crm.domain.OfferTextLine;
 
 public interface ICrmOfferService {
     List<CrmOffer> selectOfferList(CrmOffer offer);
@@ -109,6 +110,21 @@ public interface ICrmOfferService {
      * 返回“产品类型 -> 该类型的 Offer 文本”，供飞书推送按产品类型分多条发送。
      */
     Map<String, String> buildAiQueryCopyTextByProductType(List<String> partNumbers, int days, List<String> extraFields);
+
+    /**
+     * 好价Offer选品：与“复制Offer”弹窗自动勾选完全一致——最近 days 天录入手动 Offer 去重料号，
+     * CPU 料号默认选中，其余按价格优势阈值选中，再按每料号最低 Offer 取一行并返回完整 CrmOffer。
+     */
+    List<CrmOffer> selectGoodOfferRows(int days);
+
+    /** 把 CrmOffer 转为复制/发送共用的文本行。 */
+    List<OfferTextLine> buildOfferTextLines(List<CrmOffer> rows);
+
+    /** 按“复制Offer”相同格式生成一份完整文本（M&E 日期 Offer 表头 + 品牌分组）。 */
+    String buildCopyText(List<CrmOffer> rows, List<String> extraFields);
+
+    /** 按产品类型拆分生成“复制Offer”文本。 */
+    Map<String, String> buildCopyTextByProductType(List<CrmOffer> rows, List<String> extraFields);
 
     /** 批量判断料号在最近 days 个自然日内是否具备价格优势（同一后端算法）。 */
     Map<String, Boolean> priceAdvantageBatch(List<String> partNumbers, int days);

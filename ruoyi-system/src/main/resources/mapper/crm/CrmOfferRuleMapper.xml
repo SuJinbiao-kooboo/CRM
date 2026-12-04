@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.ruoyi.crm.mapper.CrmOfferRuleMapper">
+
+    <resultMap id="CrmOfferRuleMap" type="com.ruoyi.crm.domain.CrmOfferRule">
+        <id column="id" property="id"/>
+        <result column="rule_type" property="ruleType"/>
+        <result column="direction" property="direction"/>
+        <result column="usage_segment" property="usageSegment"/>
+        <result column="product_types" property="productTypes"/>
+        <result column="brands" property="brands"/>
+        <result column="enabled" property="enabled"/>
+        <result column="direction_sort" property="directionSort"/>
+        <result column="remark" property="remark"/>
+        <result column="create_by" property="createBy"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <sql id="RuleColumns">
+        id, rule_type, direction, usage_segment, product_types, brands, enabled, direction_sort,
+        remark, create_by, create_time, update_by, update_time
+    </sql>
+
+    <select id="selectRuleList" resultMap="CrmOfferRuleMap">
+        SELECT <include refid="RuleColumns"/>
+        FROM crm_offer_rule
+        WHERE rule_type = #{ruleType}
+        <if test="directionSide != null and directionSide != ''">
+            AND direction LIKE CONCAT('%', #{directionSide}, '%')
+        </if>
+        ORDER BY direction_sort ASC, direction ASC, id ASC
+    </select>
+
+    <select id="selectRuleById" resultMap="CrmOfferRuleMap">
+        SELECT <include refid="RuleColumns"/> FROM crm_offer_rule WHERE id = #{id}
+    </select>
+
+    <select id="countByTypeAndDirection" resultType="int">
+        SELECT COUNT(*) FROM crm_offer_rule
+        WHERE rule_type = #{ruleType} AND direction = #{direction}
+        <if test="excludeId != null">AND id &lt;&gt; #{excludeId}</if>
+    </select>
+
+    <insert id="insertRule" parameterType="com.ruoyi.crm.domain.CrmOfferRule" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO crm_offer_rule
+            (rule_type, direction, usage_segment, product_types, brands, enabled, direction_sort,
+             remark, create_by, create_time, update_by, update_time)
+        VALUES
+            (#{ruleType}, #{direction}, #{usageSegment}, #{productTypes}, #{brands},
+             COALESCE(#{enabled}, 1), COALESCE(#{directionSort}, 0),
+             #{remark}, #{createBy}, NOW(), #{updateBy}, NOW())
+    </insert>
+
+    <insert id="insertRuleIgnore" parameterType="com.ruoyi.crm.domain.CrmOfferRule" useGeneratedKeys="true" keyProperty="id">
+        INSERT IGNORE INTO crm_offer_rule
+            (rule_type, direction, usage_segment, product_types, brands, enabled, direction_sort,
+             remark, create_by, create_time, update_by, update_time)
+        VALUES
+            (#{ruleType}, #{direction}, #{usageSegment}, #{productTypes}, #{brands},
+             COALESCE(#{enabled}, 1), COALESCE(#{directionSort}, 0),
+             #{remark}, #{createBy}, NOW(), #{updateBy}, NOW())
+    </insert>
+
+    <update id="updateRule" parameterType="com.ruoyi.crm.domain.CrmOfferRule">
+        UPDATE crm_offer_rule
+        SET direction = #{direction},
+            usage_segment = #{usageSegment},
+            product_types = #{productTypes},
+            brands = #{brands},
+            enabled = COALESCE(#{enabled}, 1),
+            direction_sort = COALESCE(#{directionSort}, 0),
+            remark = #{remark},
+            update_by = #{updateBy},
+            update_time = NOW()
+        WHERE id = #{id}
+    </update>
+
+    <delete id="deleteRuleByIds">
+        DELETE FROM crm_offer_rule WHERE id IN
+        <foreach collection="array" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </delete>
+
+    <select id="selectDistinctProductTypes" resultType="string">
+        SELECT DISTINCT product_type FROM crm_offer
+        WHERE product_type IS NOT NULL AND TRIM(product_type) &lt;&gt; ''
+        ORDER BY product_type
+    </select>
+
+    <select id="selectDistinctBrands" resultType="string">
+        SELECT product_brand FROM crm_offer
+        WHERE product_brand IS NOT NULL AND TRIM(product_brand) &lt;&gt; ''
+        GROUP BY product_brand
+        ORDER BY COUNT(*) DESC, product_brand ASC
+        LIMIT 500
+    </select>
+</mapper>

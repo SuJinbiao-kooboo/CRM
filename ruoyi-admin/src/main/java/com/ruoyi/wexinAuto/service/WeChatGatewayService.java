@@ -9,6 +9,7 @@ import com.ruoyi.crm.mapper.CrmOfferMapper;
 import com.ruoyi.crm.service.ai.AiChannelService;
 import com.ruoyi.crm.service.ICrmOfferService;
 import com.ruoyi.crm.util.OfferNoStockUtils;
+import com.ruoyi.crm.util.OfferProductTypeUtils;
 import com.ruoyi.wexinAuto.analysis.WeChatExcelTextExtractor;
 import com.ruoyi.wexinAuto.analysis.WeChatLlmClassifier;
 import com.ruoyi.wexinAuto.analysis.WeChatTextUtils;
@@ -1572,7 +1573,7 @@ public class WeChatGatewayService {
             }
             String partNumber = row.getProductCode().trim().toUpperCase(Locale.ROOT);
             savedPartNumbers.add(partNumber);
-            if (isCpuProductType(row.getProductType())) {
+            if (OfferProductTypeUtils.isCpuProductType(row.getProductType())) {
                 cpuPartNumbers.add(partNumber);
             }
         }
@@ -1670,19 +1671,6 @@ public class WeChatGatewayService {
                     .append('\n');
         }
         return sb.toString().trim();
-    }
-
-    /** 判断当前 Offer 是否属于 CPU；与复制 Offer 的 CPU 默认勾选口径一致。 */
-    private boolean isCpuProductType(String productType) {
-        if (StringUtils.isBlank(productType)) {
-            return false;
-        }
-        for (String value : productType.split("[,，/、;；\\s]+")) {
-            if ("CPU".equalsIgnoreCase(value.trim())) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /** 飞书文本上限保护，保留原始换行，避免报价/聊天记录被压成一行。 */

@@ -1222,8 +1222,7 @@ export default {
       (groups || []).forEach(g => {
         const offers = g.offers || [];
         if (g.cpu === undefined) {
-          const typedOffer = offers.find(o => String(o.productType || '').trim() !== '');
-          g.cpu = typedOffer ? this.isCpuProductType(typedOffer.productType) : false;
+          g.cpu = offers.some(o => this.isCpuProductType(o.productType));
         }
         let bestIndex = -1, bestPrice = null;
         offers.forEach((o, i) => {
@@ -1240,7 +1239,10 @@ export default {
     },
     /** 产品类型包含CPU（兼容逗号、斜杠等复合类型） */
     isCpuProductType(productType) {
-      return String(productType || '').split(/[,，/、;；\s]+/).some(value => value.trim().toUpperCase() === 'CPU')
+      return String(productType || '').split(/[,，/、;；\s]+/).some(value => {
+        const type = value.trim().toUpperCase()
+        return type === 'CPU' || type === '服务器CPU' || type === '消费级CPU'
+      })
     },
     /** 最近3天的日期键（第1个=今天、第2个=昨天、第3个=前天），格式 yyyy-MM-dd，
      *  与后端Offer日期前10位（yyyy-MM-dd）一致，按字符串比较避免时区/解析差异 */

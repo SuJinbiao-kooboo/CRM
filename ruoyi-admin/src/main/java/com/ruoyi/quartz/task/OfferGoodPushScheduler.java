@@ -5,15 +5,15 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.common.utils.sign.Md5Utils;
+import com.ruoyi.crm.domain.CrmOffer;
 import com.ruoyi.crm.service.ICrmOfferService;
 import com.ruoyi.crm.service.ai.AiChannelService;
+import com.ruoyi.crm.util.OfferProductTypeUtils;
 import com.ruoyi.system.service.ISysConfigService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -48,44 +48,20 @@ public class OfferGoodPushScheduler {
 
     /** 9:00-21:00每小时执行；同一自然日内容一致时只推送一次，内容变化后按产品类型分多条发送。 */
     public void pushGoodOffers() {
-        List<Map<String, Object>> groups = offerService.todayCopyGroups(RECENT_DAYS);
-        if (groups == null || groups.isEmpty()) {
-            log.info("好价格Offer推送：最近{}天没有Offer记录", RECENT_DAYS);
+        List<CrmOffer> goodRows = offerService.selectGoodOfferRows(RECENT_DAYS);
+        if (goodRows == null || goodRows.isEmpty()) {
+            log.info("好价格Offer推送：最近{}天没有达到复制Offer自动勾选条件的料号", RECENT_DAYS);
             return;
         }
-
-        Set<String> allPartNumbers = new LinkedHashSet<>();
-        for (Map<String, Object> group : groups) {
-            String partNumber = value(group.get("partNumber")).toUpperCase();
-            if (!partNumber.isEmpty()) {
-                allPartNumbers.add(partNumber);
-            }
-        }
-        Map<String, Boolean> advantage = offerService.priceAdvantageBatch(
-                new ArrayList<>(allPartNumbers), RECENT_DAYS);
-
-        List<String> selectedPartNumbers = new ArrayList<>();
         int cpuCount = 0;
-        for (Map<String, Object> group : groups) {
-            String partNumber = value(group.get("partNumber")).toUpperCase();
-            if (partNumber.isEmpty()) {
-                continue;
-            }
-            boolean cpu = Boolean.TRUE.equals(group.get("cpu"));
-            if (cpu) {
+        for (CrmOffer offer : goodRows) {
+            if (OfferProductTypeUtils.isCpuProductType(offer.getProductType())) {
                 cpuCount++;
             }
-            if (cpu || Boolean.TRUE.equals(advantage.get(partNumber))) {
-                selectedPartNumbers.add(partNumber);
-            }
-        }
-        if (selectedPartNumbers.isEmpty()) {
-            log.info("好价格Offer推送：最近{}天没有达到阈值的料号", RECENT_DAYS);
-            return;
         }
 
-        Map<String, String> typeTexts = offerService.buildAiQueryCopyTextByProductType(
-                selectedPartNumbers, RECENT_DAYS, Collections.<String>emptyList());
+        Map<String, String> typeTexts = offerService.buildCopyTextByProductType(
+                goodRows, Collections.<String>emptyList());
         if (typeTexts == null || typeTexts.isEmpty()) {
             throw new ServiceException("好价格Offer推送失败：未能生成按产品类型拆分的Offer文本");
         }
@@ -96,12 +72,12 @@ public class OfferGoodPushScheduler {
         String lastSignature = sysConfigService.selectConfigByKey(LAST_SIGNATURE_KEY);
         if (signature.equals(lastSignature)) {
             log.info("好价格Offer推送：今日内容未变化，跳过重复推送（{}个产品类型，{}个料号）",
-                    typeTexts.size(), selectedPartNumbers.size());
+                    typeTexts.size(), goodRows.size());
             return;
         }
 
         List<GoodOfferMessage> messages = buildMessages(
-                typeTexts, threshold, selectedPartNumbers.size(), cpuCount);
+                typeTexts, threshold, goodRows.size(), cpuCount);
         int sentCount = 0;
         int failedCount = 0;
         for (int i = 0; i < messages.size(); i++) {
@@ -126,7 +102,7 @@ public class OfferGoodPushScheduler {
         }
         sysConfigService.updateConfigByKey(LAST_SIGNATURE_KEY, signature);
         log.info("好价格Offer已按产品类型推送飞书：{}个产品类型，{}条消息，{}个料号，其中CPU{}个",
-                typeTexts.size(), messages.size(), selectedPartNumbers.size(), cpuCount);
+                typeTexts.size(), messages.size(), goodRows.size(), cpuCount);
     }
 
     private String buildSignature(String today, String threshold, Map<String, String> typeTexts) {

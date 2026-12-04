@@ -388,8 +388,32 @@
           and supplier_code is not null
           and trim(supplier_code) &lt;&gt; ''
           and upper(supplier_code) &lt;&gt; 'UNLINKED'
+          and cooperation_direction like '%卖%'
           and sales_group is not null
           and trim(sales_group) &lt;&gt; ''
+        order by id asc
+    </select>
+
+    <!-- 好价Offer推送：启用、合作等级S/A/B（逗号多选也兼容）、有合作方向与采购群。 -->
+    <select id="selectGoodOfferSuppliers" resultMap="CrmSupplierBaseMap">
+        select id, supplier_code, supplier_name, supplier_short_name, supplier_alias,
+               cooperation_level, cooperation_direction, sales_group, purchase_group,
+               status, profit_ratio, auto_approve
+        from crm_supplier
+        where status = 1
+          and supplier_code is not null
+          and trim(supplier_code) &lt;&gt; ''
+          and upper(supplier_code) &lt;&gt; 'UNLINKED'
+          and cooperation_direction is not null
+          and trim(cooperation_direction) &lt;&gt; ''
+          and cooperation_direction like '%买%'
+          and purchase_group is not null
+          and trim(purchase_group) &lt;&gt; ''
+          and (
+            find_in_set('S', upper(cooperation_level)) &gt; 0
+            or find_in_set('A', upper(cooperation_level)) &gt; 0
+            or find_in_set('B', upper(cooperation_level)) &gt; 0
+          )
         order by id asc
     </select>
 

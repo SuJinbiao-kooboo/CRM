@@ -22,12 +22,40 @@ public final class OfferTextFormatter {
         return withOfferHeader(formatData(lines, includePrice, extraFields));
     }
 
+    /** 供应商询价（INQ）文本：不带价格列，前缀为 INQ。 */
+    public static String formatInqSendText(List<OfferTextLine> lines, List<String> extraFields) {
+        List<OfferTextLine> rows = lines == null ? new ArrayList<OfferTextLine>() : new ArrayList<>(lines);
+        if (rows.isEmpty()) {
+            return "";
+        }
+        StringBuilder text = new StringBuilder("Part No.\tQty");
+        for (int i = 0; i < EXTRA_FIELDS.length; i++) {
+            if (extraFields != null && extraFields.contains(EXTRA_FIELDS[i])) {
+                text.append('\t').append(EXTRA_HEADERS[i]);
+            }
+        }
+        rows.sort(Comparator.comparing(row -> empty(row.getPartNumber())));
+        for (OfferTextLine row : rows) {
+            text.append('\n').append(formatRow(row, false, extraFields));
+        }
+        return withInqHeader(text.toString());
+    }
+
     public static String withOfferHeader(String data) {
         return withOfferHeader(data, new Date());
     }
 
     public static String withOfferHeader(String data, Date date) {
         return "M&E " + new SimpleDateFormat("yyyy-MM-dd").format(date) + " Offer：\n"
+                + (data == null ? "" : data);
+    }
+
+    public static String withInqHeader(String data) {
+        return withInqHeader(data, new Date());
+    }
+
+    public static String withInqHeader(String data, Date date) {
+        return "M&E " + new SimpleDateFormat("yyyy-MM-dd").format(date) + " INQ：\n"
                 + (data == null ? "" : data);
     }
 

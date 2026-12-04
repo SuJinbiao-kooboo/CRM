@@ -54,6 +54,7 @@
               <li><b>确认未发送</b>：仅当最近异常以 <code>GATEWAY_RESULT_UNKNOWN</code> 开头时出现；人工确认网关确实未发送后，任务恢复为“已审批待发送”，重试次数清零。</li>
               <li><b>删除/批量删除</b>：删除任务时弹窗选择“是否回退数据”。选“否”只删除任务；选“是”会把来源微信消息的 <code>task_status</code> 重置为 <code>PENDING</code>，便于重新生成，但不会改变分类、AI 录入和已生成的 OFFER。</li>
               <li><b>纯缺货发送</b>：同一发送组全部为缺货/无库存回复时，只发送缺货原文，不添加 <code>M&amp;E 日期 Offer：</code>、<code>Part No. Qty Price</code> 表头和品牌行；同组含正常报价时仍按正常格式合并。</li>
+              <li><b>消息表头</b>：供应商询价使用 <code>M&amp;E 日期 INQ：</code> + <code>Part No. Qty</code>；客户回复和客户推送使用 <code>M&amp;E 日期 Offer：</code> + <code>Part No. Qty Price</code>；其它类型原样发送，不补表头。</li>
               <li><b>仅异常</b>：显示发送目标为空的任务。历史 <code>UNMAPPED_CHAT</code> 空料号任务已清理，新数据不会再生成。</li>
             </ul>
             <div class="help-title">任务状态</div>

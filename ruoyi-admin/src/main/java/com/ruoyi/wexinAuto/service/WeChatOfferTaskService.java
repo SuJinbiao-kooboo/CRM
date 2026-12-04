@@ -1930,14 +1930,18 @@ public class WeChatOfferTaskService {
                 group.text = String.join("\n", contents);
                 continue;
             }
-            boolean includePrice = !TASK_SUPPLIER_INQUIRY.equals(group.taskType);
+            boolean inquiry = TASK_SUPPLIER_INQUIRY.equals(group.taskType);
+            boolean offer = TASK_CUSTOMER_REPLY.equals(group.taskType)
+                    || TASK_CUSTOMER_PUSH.equals(group.taskType);
             Map<String, OfferTextLine> rows = new LinkedHashMap<>();
             LinkedHashSet<String> noStockLines = new LinkedHashSet<>();
+            LinkedHashSet<String> plainLines = new LinkedHashSet<>();
             boolean onlyNoStock = true;
             group.tasks.sort(Comparator.comparing(WeChatOfferTask::getId));
             for (WeChatOfferTask task : group.tasks) {
                 String line = StringUtils.defaultIfBlank(task.getSendContent(), task.getPnOriginal());
                 if (StringUtils.isNotBlank(line)) {
+                    plainLines.add(line);
                     if (OfferNoStockUtils.isNoStockResponse(line)) {
                         noStockLines.add(line);
                     } else {
@@ -1956,9 +1960,14 @@ public class WeChatOfferTaskService {
             }
             if (onlyNoStock && !noStockLines.isEmpty()) {
                 group.text = String.join("\n", noStockLines);
-            } else {
-                group.text = OfferTextFormatter.formatSendText(new ArrayList<>(rows.values()), includePrice,
+            } else if (inquiry) {
+                group.text = OfferTextFormatter.formatInqSendText(new ArrayList<>(rows.values()),
                         Collections.<String>emptyList());
+            } else if (offer) {
+                group.text = OfferTextFormatter.formatSendText(new ArrayList<>(rows.values()), true,
+                        Collections.<String>emptyList());
+            } else {
+                group.text = String.join("\n", plainLines);
             }
         }
         return new ArrayList<>(groups.values());

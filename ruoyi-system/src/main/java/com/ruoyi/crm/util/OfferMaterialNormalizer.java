@@ -1,9 +1,12 @@
 package com.ruoyi.crm.util;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -28,8 +31,13 @@ public final class OfferMaterialNormalizer {
     private static final Pattern WD_MODEL = Pattern.compile("(?i)^W(?:UH|US|D)[A-Z0-9]{8,}$");
     private static final Pattern SAMSUNG_SERIES = Pattern.compile(
             "(?i)\\bPM\\s*-?\\s*(1653|1655|9A3|9A1|893A?|1743|983|883|863)\\b");
-    /** Intel 系 SSD 料号：SSDSC/SSDPE/SSDPF 等；Intel SSD 业务已并入 Solidigm，品牌按 Solidigm 录入。 */
-    private static final Pattern INTEL_SSD_PART = Pattern.compile("^SSD[PS][A-Z0-9]");
+    /** 品牌确定性查询的候选料号：由数据库按完整料号查询，不按前缀推断品牌。 */
+    private static final Pattern BRAND_LOOKUP_TOKEN = Pattern.compile(
+            "(?i)(?<![A-Z0-9])[A-Z0-9][A-Z0-9._/-]{2,}(?![A-Z0-9])");
+    private static final Set<String> BRAND_LOOKUP_STOP_WORDS = new LinkedHashSet<>(Arrays.asList(
+            "PCS", "USD", "CNY", "RMB", "CPU", "GPU", "SSD", "HDD", "RAM", "NEW", "USED",
+            "PULLED", "PULL", "RENEW", "RENEWED", "REFURB", "REFURBISHED", "CP", "INQ",
+            "OFFER", "MOQ", "LT", "DC", "COO"));
     /** 紧凑报价行：6336Y---1480 / 6326--850，前面是 Intel/AMD CPU 短型号，后面是价格。 */
     private static final Pattern CPU_COMPACT_QUOTE = Pattern.compile(
             "^(\\d{4}[A-Z]{0,2})\\s*(?:-{2,}|—{2,}|–{2,}|：|:)\\s*(?:USD|CNY|RMB|\\$|¥|€)?\\s*"
@@ -129,6 +137,59 @@ public final class OfferMaterialNormalizer {
             return base;
         }
         return pulled && !base.endsWith("拆") ? base + "拆" : base;
+    }
+
+    /**
+     * 提取可用于品牌确定性查询的料号候选。这里只做格式识别，最终是否命中品牌取决于数据库中的完整料号记录。
+     */
+    public static List<String> extractBrandLookupCandidates(String content) {
+        LinkedHashSet<String> candidates = new LinkedHashSet<>();
+        if (content == null || content.trim().isEmpty()) {
+            return new ArrayList<>(candidates);
+        }
+        Matcher matcher = BRAND_LOOKUP_TOKEN.matcher(content);
+        while (matcher.find()) {
+            String token = matcher.group();
+            String key = brandLookupKey(normalizePartNumberToken(token));
+            if (key.length() >= 3 && key.length() <= 80 && !BRAND_LOOKUP_STOP_WORDS.contains(key)) {
+                candidates.add(key);
+            }
+        }
+        return new ArrayList<>(candidates);
+    }
+
+    /** 品牌查询键：去掉拆机标记和尾部“拆”，与 crm_offer.pn_normalized 的基础料号对齐。 */
+    public static String brandLookupKey(String pn) {
+        String key = PnUtils.normalize(pn).replaceAll("\\s+", " ").trim();
+        while (key.endsWith("拆")) {
+            key = key.substring(0, key.length() - 1).trim();
+        }
+        return key;
+    }
+
+    /**
+     * 用数据库查询到的完整料号品牌覆盖 AI 猜测值。数据库无记录时不做任何推导，
+     * 避免再次退化为按料号前缀猜品牌。原文同一行明确写 Intel/英特尔时保留原文。
+     */
+    public static void applyKnownBrands(List<Map<String, Object>> items, String sourceContent,
+                                        Map<String, String> knownBrands) {
+        if (items == null || knownBrands == null || knownBrands.isEmpty()) {
+            return;
+        }
+        for (Map<String, Object> item : items) {
+            if (item == null) {
+                continue;
+            }
+            String key = brandLookupKey(str(item.get("partNumber")));
+            String knownBrand = knownBrands.get(key);
+            if (knownBrand == null || knownBrand.trim().isEmpty()) {
+                continue;
+            }
+            if (explicitIntelSameLine(sourceContent, key)) {
+                continue;
+            }
+            put(item, "brand", knownBrand.trim());
+        }
     }
 
     /** 在去除拆机标记后统一料号格式。 */
@@ -253,18 +314,6 @@ public final class OfferMaterialNormalizer {
             type = "SSD";
             if (model.isEmpty() || model.equalsIgnoreCase(pn) || !containsIgnoreCase(model, samsungSeries)) {
                 model = samsungSeries;
-            }
-        }
-
-        if (isIntelSsdPartNumber(pn)) {
-            String brand = str(item.get("brand"));
-            if ((brand.isEmpty() || "Intel".equalsIgnoreCase(brand))
-                    && !explicitIntelSameLine(sourceContent, pn)) {
-                put(item, "brand", "Solidigm");
-                if (type.isEmpty()) {
-                    put(item, "productType", "SSD");
-                    type = "SSD";
-                }
             }
         }
 
@@ -806,11 +855,7 @@ public final class OfferMaterialNormalizer {
         return result.replaceAll("\\s+", " ").trim();
     }
 
-    private static boolean isIntelSsdPartNumber(String pn) {
-        return pn != null && INTEL_SSD_PART.matcher(pn.toUpperCase(Locale.ROOT)).find();
-    }
-
-    /** 原文同一行同时出现料号和 Intel/英特尔时，尊重原文品牌，不强制改为 Solidigm。 */
+    /** 原文同一行同时出现料号和 Intel/英特尔时，以原文明确写出的品牌为准。 */
     private static boolean explicitIntelSameLine(String sourceContent, String pn) {
         if (sourceContent == null || pn == null) {
             return false;

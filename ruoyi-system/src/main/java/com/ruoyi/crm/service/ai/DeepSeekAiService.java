@@ -3,6 +3,8 @@ package com.ruoyi.crm.service.ai;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -14,6 +16,8 @@ import com.ruoyi.common.core.redis.RedisCache;
 import com.ruoyi.common.core.domain.entity.SysDictData;
 import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.common.utils.SecurityUtils;
+import com.ruoyi.crm.domain.CrmOffer;
+import com.ruoyi.crm.mapper.CrmOfferMapper;
 import com.ruoyi.crm.util.OfferMaterialNormalizer;
 import com.ruoyi.system.service.ISysDictTypeService;
 import com.ruoyi.system.service.ISysConfigService;
@@ -43,6 +47,10 @@ public class DeepSeekAiService {
     @Autowired
     private ISysDictTypeService dictTypeService;
 
+    /** 品牌确定性查询：AI 不得凭料号前缀猜品牌，先按完整料号读取最近有效 Offer 的品牌。 */
+    @Autowired
+    private CrmOfferMapper offerMapper;
+
     /** 解析示例参数键：用户在系统参数配置中维护，内容为整理规范与输入输出对照示例 */
     private static final String TIPS_CONFIG_KEY = "sys.offer.resolve.tips";
 
@@ -53,6 +61,9 @@ public class DeepSeekAiService {
     private static final String DICT_PRODUCT_BRAND = "crm_product_brand";
     private static final String DEFAULT_PRODUCT_TYPES = "SSD、HDD、RAM、CPU、GPU、Motherboard、颗粒、光模块、其他";
     private static final String DEFAULT_PRODUCT_BRANDS = "Samsung、Intel、NVIDIA、AMD、Western Digital、Seagate、Micron、SK hynix、Solidigm、Kingston、Crucial、SanDisk、Kioxia";
+
+    /** 单次录入最多查询的品牌料号数，避免超长附件把提示词和 SQL 放大。 */
+    private static final int MAX_BRAND_LOOKUP_PNS = 200;
 
     /** 会话复用开关参数键：1=启用（有效期内复用同一会话上下文）；0=每次新建会话 */
     private static final String SESSION_ENABLED_KEY = "sys.ai.session.enabled";
@@ -159,7 +170,9 @@ public class DeepSeekAiService {
                 history = loadHistory(sessionKey);
             }
         }
-        String systemPrompt = buildSystemPrompt();
+        Map<String, String> promptBrands = lookupKnownBrands(
+                OfferMaterialNormalizer.extractBrandLookupCandidates(content));
+        String systemPrompt = buildSystemPrompt(buildBrandLookupPrompt(promptBrands));
         List<Map<String, Object>> result = new ArrayList<>();
         String firstAiContent = null;
         for (int i = 0; i < chunks.size(); i++) {
@@ -190,6 +203,14 @@ public class DeepSeekAiService {
         }
         // 对可确定判断的料号格式统一归一化，保证 AI 录入与 AI 查询结果一致
         OfferMaterialNormalizer.normalizeItems(result, content);
+        // AI 输出后再按归一化料号查一次数据库，覆盖 AI 记忆/前缀猜测得到的品牌；无记录时不推导。
+        List<String> normalizedPartNumbers = new ArrayList<>();
+        for (Map<String, Object> item : result) {
+            normalizedPartNumbers.add(strVal(item.get("partNumber")));
+        }
+        Map<String, String> knownBrands = new LinkedHashMap<>(promptBrands);
+        knownBrands.putAll(lookupKnownBrands(normalizedPartNumbers));
+        OfferMaterialNormalizer.applyKnownBrands(result, content, knownBrands);
         // 调用成功后才把本轮问答追加进会话历史（带过期时间，自动续期）
         if (sessionKey != null && !segmented && firstAiContent != null) {
             saveHistory(sessionKey, history, content, firstAiContent);
@@ -430,7 +451,7 @@ public class DeepSeekAiService {
     }
 
     /** 组装系统提示词：数据库新版(base+tips)优先；检测到旧版配置时自动使用内置精简版，避免历史冗余提示词覆盖修复。 */
-    private String buildSystemPrompt() {
+    private String buildSystemPrompt(String brandLookupContext) {
         String base = null;
         try {
             base = sysConfigService.selectConfigByKey(TIPS_BASE_CONFIG_KEY);
@@ -460,7 +481,7 @@ public class DeepSeekAiService {
         String prompt = tips == null || tips.trim().isEmpty()
                 ? base.trim()
                 : base.trim() + "\n以下为数据整理规范与输入输出对照示例，必须严格遵守：\n" + tips.trim();
-        return ensureJsonKeyword(prompt + buildDictionaryCandidates());
+        return ensureJsonKeyword(prompt + buildDictionaryCandidates() + brandLookupContext);
     }
 
     /** 将字典中的产品类型/品牌追加到提示词；新增或停用字典项后自动生效。 */
@@ -470,6 +491,76 @@ public class DeepSeekAiService {
         return "\n\n字典配置（实时生效）：\n"
                 + "【产品类型候选】" + types + "\n"
                 + "【品牌候选】" + brands;
+    }
+
+    /** 将完整料号品牌查询结果注入提示词，要求 AI 使用数据库事实而不是按前缀猜品牌。 */
+    private String buildBrandLookupPrompt(Map<String, String> brands) {
+        StringBuilder context = new StringBuilder("\n\n【料号品牌数据库查询结果（实时）】\n");
+        if (brands == null || brands.isEmpty()) {
+            context.append("本次没有命中已录入的完整料号。品牌只按原文明确信息或已确认型号判断；")
+                    .append("不得仅凭料号前缀猜测品牌，同一料号没有明确证据时留空。");
+            return context.toString();
+        }
+        context.append("以下品牌由数据库按完整料号查询最近一条有效 Offer 得到：命中料号时必须使用该品牌；")
+                .append("若原文同一行明确写出不同品牌，以原文明确品牌为准。不得按料号前缀或模型记忆臆测。\n");
+        for (Map.Entry<String, String> entry : brands.entrySet()) {
+            context.append(entry.getKey()).append('=').append(entry.getValue()).append('\n');
+        }
+        return context.toString();
+    }
+
+    /** 按完整料号批量读取最近有效 Offer 的品牌；查询失败不影响 AI 录入，只是不注入查询结果。 */
+    private Map<String, String> lookupKnownBrands(List<String> partNumbers) {
+        Map<String, String> result = new LinkedHashMap<>();
+        if (partNumbers == null || partNumbers.isEmpty()) {
+            return result;
+        }
+        LinkedHashSet<String> requestedKeys = new LinkedHashSet<>();
+        LinkedHashSet<String> queryKeys = new LinkedHashSet<>();
+        for (String pn : partNumbers) {
+            String key = OfferMaterialNormalizer.brandLookupKey(pn);
+            if (key.isEmpty() || requestedKeys.contains(key)) {
+                continue;
+            }
+            requestedKeys.add(key);
+            queryKeys.add(key);
+            queryKeys.add(key + "拆");
+            if (requestedKeys.size() >= MAX_BRAND_LOOKUP_PNS) {
+                break;
+            }
+        }
+        if (queryKeys.isEmpty()) {
+            return result;
+        }
+        Map<String, String> byActualPn = new HashMap<>();
+        try {
+            List<CrmOffer> rows = offerMapper.selectLatestBrandsByPns(new ArrayList<>(queryKeys));
+            if (rows != null) {
+                for (CrmOffer row : rows) {
+                    if (row == null) {
+                        continue;
+                    }
+                    String pn = OfferMaterialNormalizer.brandLookupKey(row.getPnNormalized());
+                    String brand = strVal(row.getProductBrand());
+                    if (!pn.isEmpty() && !brand.isEmpty()) {
+                        byActualPn.putIfAbsent(pn, brand);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("AI录入品牌确定性查询失败，本次不注入数据库品牌结果", e);
+            return result;
+        }
+        for (String key : requestedKeys) {
+            String brand = byActualPn.get(key);
+            if (brand == null || brand.trim().isEmpty()) {
+                brand = byActualPn.get(key + "拆");
+            }
+            if (brand != null && !brand.trim().isEmpty()) {
+                result.put(key, brand.trim());
+            }
+        }
+        return result;
     }
 
     private String dictionaryValues(String dictType, String fallback) {
@@ -584,6 +675,10 @@ public class DeepSeekAiService {
     private String strVal(JSONObject o, String key) {
         Object v = o.get(key);
         return v == null ? "" : String.valueOf(v).trim();
+    }
+
+    private String strVal(Object value) {
+        return value == null ? "" : String.valueOf(value).trim();
     }
 
     private Integer intVal(JSONObject o, String key) {

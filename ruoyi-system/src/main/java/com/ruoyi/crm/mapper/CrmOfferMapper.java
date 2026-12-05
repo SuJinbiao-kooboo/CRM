@@ -21,11 +21,6 @@ public interface CrmOfferMapper {
     /** 按标准化料号查询最近一条含品牌或规格的有效 Offer，供单据生成回填 Brand / Spec. 使用。 */
     CrmOffer selectLatestOfferInfoByPn(@Param("pn") String pn);
     /**
-     * AI 录入前的品牌确定性查询：按完整料号批量取最近一条有效 Offer 的非空品牌。
-     * 同时由调用方传入基础料号与“基础料号+拆”，兼容拆机报价。
-     */
-    List<CrmOffer> selectLatestBrandsByPns(@Param("list") List<String> list);
-    /**
      * AI料号查询：按用户提供的料号左前缀模糊匹配（不区分大小写），查询最近1个月内（Offer日期口径）的INQ/OFFER历史记录
      * @param partNumbers 料号前缀集合（已转大写）
      */

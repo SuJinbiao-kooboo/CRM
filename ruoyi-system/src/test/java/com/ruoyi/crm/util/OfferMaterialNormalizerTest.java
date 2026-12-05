@@ -15,7 +15,7 @@ public class OfferMaterialNormalizerTest {
         testQueryToken();
         testMixedNewAndPulled();
         testIntelCpuSspec();
-        testKnownBrandLookup();
+        testAiBrandPreserved();
         System.out.println("OfferMaterialNormalizerTest PASSED");
     }
 
@@ -76,32 +76,13 @@ public class OfferMaterialNormalizerTest {
         eq("4510", brandNew.get("partNumber"), "拆/新混合-全新行");
     }
 
-    private static void testKnownBrandLookup() {
+    private static void testAiBrandPreserved() {
         Map<String, Object> solidigm = item("SSDSC2KB960GZ1Z", "", "", "SSD");
+        solidigm.put("brand", "Solidigm");
         List<Map<String, Object>> items = new ArrayList<>();
         items.add(solidigm);
         OfferMaterialNormalizer.normalizeItems(items, "SSDSC2KB960GZ1Z 5");
-        eq("Intel", solidigm.get("brand"), "没有数据库品牌结果时不按料号前缀改品牌");
-
-        Map<String, String> knownBrands = new HashMap<>();
-        knownBrands.put("SSDSC2KB960GZ1Z", "Solidigm");
-        OfferMaterialNormalizer.applyKnownBrands(items, "SSDSC2KB960GZ1Z 5", knownBrands);
-        eq("Solidigm", solidigm.get("brand"), "数据库完整料号命中时采用查询品牌");
-
-        Map<String, Object> explicit = item("SSDSC2KB960GZ1Z", "", "", "SSD");
-        List<Map<String, Object>> explicitItems = new ArrayList<>();
-        explicitItems.add(explicit);
-        OfferMaterialNormalizer.normalizeItems(explicitItems, "Intel SSDSC2KB960GZ1Z 5");
-        OfferMaterialNormalizer.applyKnownBrands(explicitItems, "Intel SSDSC2KB960GZ1Z 5", knownBrands);
-        eq("Intel", explicit.get("brand"), "原文明确 Intel 时保留 Intel");
-
-        List<String> candidates = OfferMaterialNormalizer.extractBrandLookupCandidates(
-                "SSDSC2KB960GZ1Z 5pcs 590USD\nSSD 100pcs 2026-12-05");
-        if (!candidates.contains("SSDSC2KB960GZ1Z")) {
-            throw new AssertionError("品牌查询候选未提取到完整料号: " + candidates);
-        }
-        eq("SSDSC2KB960GZ1Z", OfferMaterialNormalizer.brandLookupKey("SSDSC2KB960GZ1Z拆"),
-                "品牌查询键去掉拆机标记");
+        eq("Solidigm", solidigm.get("brand"), "归一化必须保留AI返回的品牌，不得按前缀改写");
     }
 
     private static void testIntelCpuSspec() {

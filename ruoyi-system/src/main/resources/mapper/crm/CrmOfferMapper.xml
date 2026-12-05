@@ -176,30 +176,6 @@
              limit 1) as spec
     </select>
 
-    <!-- AI 录入前品牌确定性查询：每个完整料号只取最近一条有效 Offer 的非空品牌，不做前缀推导 -->
-    <select id="selectLatestBrandsByPns" resultMap="CrmOfferMap">
-        select c.id, c.pn_normalized, c.product_brand
-        from crm_offer c
-        where c.status = 1
-          and c.product_brand is not null and trim(c.product_brand) &lt;&gt; ''
-          and c.pn_normalized in
-          <foreach collection="list" item="pn" open="(" separator="," close=")">
-              #{pn}
-          </foreach>
-          and not exists (
-              select 1 from crm_offer newer
-              where newer.status = 1
-                and newer.pn_normalized = c.pn_normalized
-                and newer.product_brand is not null and trim(newer.product_brand) &lt;&gt; ''
-                and (
-                    coalesce(newer.stock_date, newer.create_time) &gt; coalesce(c.stock_date, c.create_time)
-                    or (coalesce(newer.stock_date, newer.create_time) = coalesce(c.stock_date, c.create_time)
-                        and newer.id &gt; c.id)
-                )
-          )
-        order by c.id desc
-    </select>
-
     <!-- AI料号查询：料号左前缀模糊匹配（upper不区分大小写），近1个月内（Offer日期口径：库存日期优先、为空回退创建时间）的INQ/OFFER记录，组内按Offer日期倒排 -->
     <select id="selectHistoryByPartNumbers" resultMap="CrmOfferMap">
         select <include refid="Base_Column_List"/> from crm_offer

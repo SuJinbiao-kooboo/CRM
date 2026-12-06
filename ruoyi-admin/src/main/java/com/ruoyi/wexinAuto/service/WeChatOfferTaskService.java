@@ -399,8 +399,8 @@ public class WeChatOfferTaskService {
     /**
      * 好价Offer定时推送：内容完全相同的多个供应商合并为一条任务，发送目标合并去重。
      *
-     * <p>审批状态由任务列表页“好价Offer任务自动审批”开关统一控制：关闭时保持待审批，
-     * 开启时直接写入已审批待发送；不再读取供应商级 auto_approve。
+     * <p>审批状态优先读取任务列表页“好价Offer任务自动审批”开关：开启时直接写入已审批待发送；
+     * 关闭时回退到供应商级 auto_approve，只有所有合并供应商都开启才自动审批，否则保持待审批。
      * sourceLocalId 使用本次执行时刻 yyyyMMddHHmm，pnNormalized 使用内容摘要，
      * 配合唯一键保证同一分钟同一内容只入库一次。</p>
      */
@@ -423,7 +423,8 @@ public class WeChatOfferTaskService {
 
         Map<String, WeChatTaskTarget> targetMap = new LinkedHashMap<>();
         List<String> supplierCodes = new ArrayList<>();
-        boolean autoApprove = config.bool("goodOfferAutoApproveEnabled", false);
+        boolean globalAutoApprove = config.bool("goodOfferAutoApproveEnabled", false);
+        boolean supplierAutoApprove = true;
         for (CrmSupplier supplier : suppliers) {
             if (supplier == null || supplier.getId() == null) {
                 throw new ServiceException("供应商不能为空");
@@ -434,6 +435,8 @@ public class WeChatOfferTaskService {
                 throw new ServiceException("供应商不可用：" + StringUtils.defaultString(supplier.getSupplierName()));
             }
             supplierCodes.add(supplier.getSupplierCode());
+            supplierAutoApprove = supplierAutoApprove
+                    && supplier.getAutoApprove() != null && supplier.getAutoApprove() == 1;
             for (String group : partyService.groups(supplier.getPurchaseGroup())) {
                 String targetName = StringUtils.trimToEmpty(group);
                 if (targetName.isEmpty()) {
@@ -449,6 +452,7 @@ public class WeChatOfferTaskService {
             throw new ServiceException("合并供应商未配置采购群");
         }
         validateTargets(targets);
+        boolean autoApprove = globalAutoApprove || supplierAutoApprove;
 
         String taskKey = GOOD_OFFER_SOURCE_USERNAME + "_" + Md5Utils.hash(normalizedContent);
         WeChatOfferTask task = new WeChatOfferTask();
@@ -503,6 +507,7 @@ public class WeChatOfferTaskService {
         out.put("targetCount", targets.size());
         out.put("handleStatus", inserted && autoApprove ? STATUS_APPROVED : STATUS_PENDING_APPROVAL);
         out.put("autoApprove", autoApprove);
+        out.put("autoApproveSource", globalAutoApprove ? "GLOBAL" : (supplierAutoApprove ? "SUPPLIER" : "NONE"));
         return out;
     }
 

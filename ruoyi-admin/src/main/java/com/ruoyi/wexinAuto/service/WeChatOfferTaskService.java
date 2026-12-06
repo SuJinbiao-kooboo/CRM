@@ -6,11 +6,14 @@ import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.common.utils.sign.Md5Utils;
 import com.ruoyi.common.utils.SecurityUtils;
 import com.ruoyi.crm.domain.CrmOffer;
+import com.ruoyi.crm.domain.CrmOfferRule;
 import com.ruoyi.crm.domain.CrmSupplier;
 import com.ruoyi.crm.domain.OfferTextLine;
 import com.ruoyi.crm.mapper.CrmOfferMapper;
 import com.ruoyi.crm.mapper.CrmSupplierMapper;
+import com.ruoyi.crm.service.ICrmOfferRuleService;
 import com.ruoyi.crm.service.ICrmOfferService;
+import com.ruoyi.crm.util.CrmGoodOfferMatcher;
 import com.ruoyi.crm.util.OfferNoStockUtils;
 import com.ruoyi.crm.util.PnUtils;
 import com.ruoyi.crm.util.OfferTextFormatter;
@@ -79,6 +82,8 @@ public class WeChatOfferTaskService {
     private static final int TASK_EXISTS = 2;
     private static final int TARGET_FIELD_MAX_LENGTH = 300;
     private static final int MANUAL_CONTENT_MAX_LENGTH = 100000;
+    /** 与复制Offer弹窗、好价Offer定时推送保持同一选品窗口。 */
+    private static final int GOOD_OFFER_RECENT_DAYS = 2;
     private static final String AUTO_INQUIRY_SOURCE_USERNAME = "AUTO_INQUIRY_OFFER";
     private static final String AUTO_INQUIRY_OPERATOR = "auto_inquiry_offer";
     private static final String GOOD_OFFER_SOURCE_USERNAME = "GOOD_OFFER";
@@ -92,6 +97,7 @@ public class WeChatOfferTaskService {
     private final WeChatMessageStore messageStore;
     private final WeChatPartyService partyService;
     private final ICrmOfferService offerService;
+    private final ICrmOfferRuleService offerRuleService;
     private final WeChatAutomationConfig config;
     private final WeChatGatewayService gateway;
     private final ObjectMapper jackson = new ObjectMapper();
@@ -101,6 +107,7 @@ public class WeChatOfferTaskService {
     public WeChatOfferTaskService(WeChatOfferTaskMapper taskMapper, CrmOfferMapper offerMapper,
                                   CrmSupplierMapper supplierMapper, WeChatMessageStore messageStore,
                                   WeChatPartyService partyService, ICrmOfferService offerService,
+                                  ICrmOfferRuleService offerRuleService,
                                   WeChatAutomationConfig config, WeChatGatewayService gateway) {
         this.taskMapper = taskMapper;
         this.offerMapper = offerMapper;
@@ -108,6 +115,7 @@ public class WeChatOfferTaskService {
         this.messageStore = messageStore;
         this.partyService = partyService;
         this.offerService = offerService;
+        this.offerRuleService = offerRuleService;
         this.config = config;
         this.gateway = gateway;
     }
@@ -845,24 +853,15 @@ public class WeChatOfferTaskService {
                         result.handled++;
                     }
                 }
-                boolean advantage = isAdvantage(pn);
-                if (advantage || !match.hasMatch) {
-                    List<CrmSupplier> customers = partyService.directionTargets(offer.getProductType(),
-                            offer.getProductBrand(), "purchase", party.getSupplier().getId());
-                    List<WeChatTaskTarget> pushTargets = targets(customers, "purchase", message.getName());
-                    if (pushTargets.isEmpty()) {
-                        skips.add(pn + ":NO_TARGET");
-                    } else {
-                        int taskResult = createTask(message, offer, TASK_CUSTOMER_PUSH, pushTargets, null,
-                                "客户推送", autoApproveBySupplierCode, autoApproveTaskIds);
-                        if (taskResult == TASK_INSERTED) {
-                            result.created++;
-                        }
-                        if (taskResult > 0) {
-                            result.handled++;
-                        }
-                    }
-                }
+            }
+        }
+        if (externalOffer) {
+            GenerationResult pushResult = generateCustomerPushTasks(message, party.getSupplier(), offers,
+                    autoApproveBySupplierCode, autoApproveTaskIds);
+            result.created += pushResult.created;
+            result.handled += pushResult.handled;
+            if (pushResult.message != null && result.handled == 0) {
+                result.message = pushResult.message;
             }
         }
         if (!manualReasons.isEmpty()) {
@@ -876,6 +875,173 @@ public class WeChatOfferTaskService {
             result.message = result.handled > 0 ? "TASKS_CREATED" : "NO_TARGET";
         }
         return result;
+    }
+
+    /**
+     * 客户 Offer 推送：从本条消息已录入的 Offer 中，按“复制Offer”同一套规则选品（CPU默认命中、
+     * 其他料号按价格优势命中、每料号取窗口内最低报价），再按采购群合作方向匹配发送对象。
+     * 内容完全相同的客户合并为一条任务，避免一条 Offer 消息拆成上百条单料号任务。
+     */
+    private GenerationResult generateCustomerPushTasks(WeChatMessage message, CrmSupplier sourceSupplier,
+                                                        List<CrmOffer> offers,
+                                                        Map<String, Boolean> autoApproveBySupplierCode,
+                                                        List<Long> autoApproveTaskIds) throws Exception {
+        GenerationResult result = new GenerationResult();
+        List<CrmOffer> goodRows = offerService.selectGoodOfferRowsForOffers(offers, GOOD_OFFER_RECENT_DAYS);
+        if (goodRows.isEmpty()) {
+            result.message = "NO_GOOD_OFFER";
+            return result;
+        }
+
+        Map<Long, CrmSupplier> customerMap = new LinkedHashMap<>();
+        int noDirection = 0;
+        for (CrmOffer offer : goodRows) {
+            Set<String> directions = partyService.directionTokens(offer.getProductType(), offer.getProductBrand());
+            if (directions.isEmpty()) {
+                noDirection++;
+                continue;
+            }
+            List<CrmSupplier> customers = partyService.directionTargets(offer.getProductType(),
+                    offer.getProductBrand(), "purchase", sourceSupplier.getId());
+            for (CrmSupplier customer : customers) {
+                if (customer.getId() == null) {
+                    continue;
+                }
+                customerMap.putIfAbsent(customer.getId(), customer);
+            }
+        }
+        if (customerMap.isEmpty()) {
+            result.message = noDirection == goodRows.size() ? "UNKNOWN_PRODUCT_TYPE" : "NO_TARGET";
+            return result;
+        }
+
+        Map<String, List<CrmOfferRule>> ruleMap = offerRuleService.selectActiveRuleMap(
+                ICrmOfferRuleService.RULE_TYPE_GOOD_OFFER);
+        Map<String, CustomerPushContentGroup> contentGroups = new LinkedHashMap<>();
+        for (Map.Entry<Long, CrmSupplier> entry : customerMap.entrySet()) {
+            CrmSupplier customer = entry.getValue();
+            CrmGoodOfferMatcher.Match match = CrmGoodOfferMatcher.matchBuySide(customer, goodRows, ruleMap);
+            List<CrmOffer> matched = match.getOffers();
+            if (!match.hasRule() || matched.isEmpty()) {
+                continue;
+            }
+            String content = offerService.buildCopyText(matched, Collections.<String>emptyList());
+            if (StringUtils.isBlank(content)) {
+                continue;
+            }
+            List<WeChatTaskTarget> customerTargets = targets(
+                    Collections.singletonList(customer), "purchase", message.getName());
+            if (customerTargets.isEmpty()) {
+                continue;
+            }
+            CustomerPushContentGroup group = contentGroups.computeIfAbsent(
+                    content, key -> new CustomerPushContentGroup());
+            group.offers = matched;
+            group.supplierIds.add(customer.getId());
+            for (WeChatTaskTarget target : customerTargets) {
+                group.targets.putIfAbsent(target.getName(), target);
+            }
+        }
+        if (contentGroups.isEmpty()) {
+            result.message = "NO_TARGET";
+            return result;
+        }
+
+        for (CustomerPushContentGroup group : contentGroups.values()) {
+            int taskResult = createCustomerPushTask(message, group, autoApproveBySupplierCode, autoApproveTaskIds);
+            if (taskResult == TASK_INSERTED) {
+                result.created++;
+            }
+            if (taskResult > 0) {
+                result.handled++;
+            }
+        }
+        result.message = result.handled > 0 ? "TASKS_CREATED" : "NO_TARGET";
+        return result;
+    }
+
+    /** 创建一条合并后的客户推送任务；内容摘要放入唯一键，重复生成时由数据库幂等。 */
+    private int createCustomerPushTask(WeChatMessage message, CustomerPushContentGroup group,
+                                       Map<String, Boolean> autoApproveBySupplierCode,
+                                       List<Long> autoApproveTaskIds) throws Exception {
+        List<WeChatTaskTarget> targetList = new ArrayList<>(group.targets.values());
+        if (targetList.isEmpty() || group.offers == null || group.offers.isEmpty()) {
+            return TASK_NOT_CREATED;
+        }
+        String content = offerService.buildCopyText(group.offers, Collections.<String>emptyList());
+        if (StringUtils.isBlank(content)) {
+            return TASK_NOT_CREATED;
+        }
+        if (content.length() > MANUAL_CONTENT_MAX_LENGTH) {
+            log.warn("客户推送内容超过{}字符，已跳过: pnCount={}, targetCount={}",
+                    MANUAL_CONTENT_MAX_LENGTH, group.offers.size(), targetList.size());
+            return TASK_NOT_CREATED;
+        }
+        String batchKey = Md5Utils.hash(batchOfferKey(group.offers));
+        WeChatOfferTask task = baseTask(message);
+        task.setTaskType(TASK_CUSTOMER_PUSH);
+        task.setDeliveryMode(deliveryModeForTaskType(TASK_CUSTOMER_PUSH));
+        task.setPnOriginal("批量Offer(" + group.offers.size() + "项)");
+        task.setPnNormalized("BATCH_" + batchKey);
+        task.setQty(null);
+        task.setOfferPrice(null);
+        task.setSendTarget(jackson.writeValueAsString(targetList));
+        task.setSendTargetSuccess("[]");
+        task.setSendContent(content);
+        task.setOfferJson(batchOfferSnapshot(message, group.offers));
+        task.setRemark(clip("客户推送，复制Offer口径选品 " + group.offers.size() + " 项，合并供应商 "
+                + group.supplierIds.size() + " 家、发送目标 " + targetList.size() + " 个", 900));
+        if (taskMapper.insertTaskIgnore(task) > 0) {
+            if (task.getId() != null && allTargetsAutoApprove(targetList, autoApproveBySupplierCode)) {
+                autoApproveTaskIds.add(task.getId());
+            }
+            return TASK_INSERTED;
+        }
+        return taskMapper.selectByUnique(task.getSourceUsername(), task.getSourceLocalId(),
+                task.getTaskType(), task.getPnNormalized(), task.getSendType()) != null
+                ? TASK_EXISTS : TASK_NOT_CREATED;
+    }
+
+    /** 批量任务幂等键只依赖 Offer 主键，避免跨天重试时日期表头变化导致重复任务。 */
+    private String batchOfferKey(List<CrmOffer> offers) {
+        List<String> keys = new ArrayList<>();
+        for (CrmOffer offer : offers) {
+            keys.add(offer.getId() == null
+                    ? StringUtils.defaultString(offer.getProductCode()) + "|"
+                    + StringUtils.defaultString(offer.getProductBrand())
+                    : String.valueOf(offer.getId()));
+        }
+        Collections.sort(keys);
+        return String.join(",", keys);
+    }
+
+    /** 批量 Offer 快照：保留来源消息信息和每个料号的可核对字段，供任务详情审计。 */
+    private String batchOfferSnapshot(WeChatMessage message, List<CrmOffer> offers) {
+        try {
+            Map<String, Object> snapshot = new LinkedHashMap<>();
+            snapshot.put("chatName", message.getName());
+            snapshot.put("sender", message.getSender());
+            snapshot.put("messageTime", message.getCreateTime());
+            snapshot.put("category", message.getMsgCategory());
+            snapshot.put("content", clip(message.getContent(), 2000));
+            List<Map<String, Object>> rows = new ArrayList<>();
+            for (CrmOffer offer : offers) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("offerId", offer.getId());
+                row.put("pn", offer.getProductCode());
+                row.put("brand", offer.getProductBrand());
+                row.put("productType", offer.getProductType());
+                row.put("quantity", offer.getQuantity());
+                row.put("priceCost", offer.getPriceCost());
+                row.put("priceOffer", offer.getPriceOffer());
+                rows.add(row);
+            }
+            snapshot.put("offers", rows);
+            return jackson.writeValueAsString(snapshot);
+        } catch (Exception e) {
+            log.warn("批量Offer快照序列化失败: {}", e.getMessage());
+            return null;
+        }
     }
 
     private String taskFailureReason(String message) {
@@ -911,7 +1077,12 @@ public class WeChatOfferTaskService {
     private static final class MatchResult {
         private final List<WeChatTaskTarget> targets = new ArrayList<>();
         private String json;
-        private boolean hasMatch;
+    }
+
+    private static final class CustomerPushContentGroup {
+        private List<CrmOffer> offers;
+        private final Set<Long> supplierIds = new LinkedHashSet<>();
+        private final Map<String, WeChatTaskTarget> targets = new LinkedHashMap<>();
     }
 
     private int createTask(WeChatMessage message, CrmOffer offer, String taskType,
@@ -1056,7 +1227,6 @@ public class WeChatOfferTaskService {
             if (!customer.isOk() || customer.getSupplier().getId().equals(sourceSupplier.getId())) {
                 continue;
             }
-            result.hasMatch = true;
             for (WeChatTaskTarget target : targets(
                     Collections.singletonList(customer.getSupplier()), "purchase", source.getName())) {
                 targets.putIfAbsent(target.getName(), target);
@@ -1156,16 +1326,6 @@ public class WeChatOfferTaskService {
             return jackson.writeValueAsString(snapshot);
         } catch (Exception e) {
             return null;
-        }
-    }
-
-    private boolean isAdvantage(String pn) {
-        try {
-            Boolean value = offerService.priceAdvantageBatch(Collections.singletonList(pn), 2).get(pn);
-            return Boolean.TRUE.equals(value);
-        } catch (Exception e) {
-            log.warn("好价格判断失败: pn={} error={}", pn, e.getMessage());
-            return false;
         }
     }
 

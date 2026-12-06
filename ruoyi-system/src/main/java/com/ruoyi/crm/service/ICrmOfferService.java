@@ -117,6 +117,12 @@ public interface ICrmOfferService {
      */
     List<CrmOffer> selectGoodOfferRows(int days);
 
+    /**
+     * 好价Offer选品（指定候选范围）：从候选 Offer 中取料号，再按与“复制Offer”完全相同的规则选品——
+     * CPU 默认选中、其余按价格优势阈值选中，最后取窗口内每个料号报价最低的一条 Offer。
+     */
+    List<CrmOffer> selectGoodOfferRowsForOffers(List<CrmOffer> sourceOffers, int days);
+
     /** 把 CrmOffer 转为复制/发送共用的文本行。 */
     List<OfferTextLine> buildOfferTextLines(List<CrmOffer> rows);
 

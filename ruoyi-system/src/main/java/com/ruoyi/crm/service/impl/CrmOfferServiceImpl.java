@@ -1104,14 +1104,50 @@ public class CrmOfferServiceImpl implements ICrmOfferService {
         if (groups == null || groups.isEmpty()) {
             return new ArrayList<>();
         }
-        Set<String> allPartNumbers = new LinkedHashSet<>();
+        List<String> partNumbers = new ArrayList<>();
         for (Map<String, Object> group : groups) {
             String partNumber = str(group.get("partNumber")).toUpperCase();
             if (!partNumber.isEmpty()) {
-                allPartNumbers.add(partNumber);
+                partNumbers.add(partNumber);
             }
         }
-        Map<String, Boolean> advantage = priceAdvantageBatch(new ArrayList<>(allPartNumbers), days);
+        return selectGoodOfferRowsForPartNumbers(partNumbers, days);
+    }
+
+    @Override
+    public List<CrmOffer> selectGoodOfferRowsForOffers(List<CrmOffer> sourceOffers, int days) {
+        List<String> partNumbers = new ArrayList<>();
+        if (sourceOffers != null) {
+            for (CrmOffer offer : sourceOffers) {
+                String partNumber = offer == null ? "" : str(offer.getProductCode()).toUpperCase();
+                if (!partNumber.isEmpty()) {
+                    partNumbers.add(partNumber);
+                }
+            }
+        }
+        return selectGoodOfferRowsForPartNumbers(partNumbers, days);
+    }
+
+    /** 复制Offer自动勾选规则的单入口：CPU默认命中，其他料号按价格优势命中，再取窗口内每料号最低报价。 */
+    private List<CrmOffer> selectGoodOfferRowsForPartNumbers(List<String> sourcePartNumbers, int days) {
+        if (sourcePartNumbers == null || sourcePartNumbers.isEmpty()) {
+            return new ArrayList<>();
+        }
+        LinkedHashSet<String> partNumbers = new LinkedHashSet<>();
+        for (String rawPartNumber : sourcePartNumbers) {
+            String partNumber = str(rawPartNumber).toUpperCase();
+            if (!partNumber.isEmpty()) {
+                partNumbers.add(partNumber);
+            }
+        }
+        if (partNumbers.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<Map<String, Object>> groups = buildPartNumberGroups(new ArrayList<>(partNumbers));
+        if (groups.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Map<String, Boolean> advantage = priceAdvantageBatch(new ArrayList<>(partNumbers), days);
         List<String> selectedPartNumbers = new ArrayList<>();
         for (Map<String, Object> group : groups) {
             String partNumber = str(group.get("partNumber")).toUpperCase();

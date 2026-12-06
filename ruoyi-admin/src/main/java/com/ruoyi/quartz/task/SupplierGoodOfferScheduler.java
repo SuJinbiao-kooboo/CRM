@@ -6,8 +6,7 @@ import com.ruoyi.crm.domain.CrmSupplier;
 import com.ruoyi.crm.mapper.CrmSupplierMapper;
 import com.ruoyi.crm.service.ICrmOfferRuleService;
 import com.ruoyi.crm.service.ICrmOfferService;
-import com.ruoyi.crm.util.CrmOfferRuleMatcher;
-import com.ruoyi.crm.util.SupplierDirectionUtils;
+import com.ruoyi.crm.util.CrmGoodOfferMatcher;
 import com.ruoyi.wexinAuto.service.WeChatOfferTaskService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -78,44 +77,18 @@ public class SupplierGoodOfferScheduler {
 
         Map<String, OfferContentGroup> contentGroups = new LinkedHashMap<>();
         int skippedNoBuyDirection = 0;
-        int skippedNoRule = 0;
         int skippedNoOffer = 0;
         for (CrmSupplier supplier : suppliers) {
-            List<String> buyDirections = new ArrayList<>();
-            for (String direction : SupplierDirectionUtils.split(supplier.getCooperationDirection())) {
-                if (SupplierDirectionUtils.hasSide(direction, SupplierDirectionUtils.BUY)) {
-                    buyDirections.add(direction);
-                }
-            }
-            if (buyDirections.isEmpty()) {
+            CrmGoodOfferMatcher.Match match = CrmGoodOfferMatcher.matchBuySide(supplier, goodRows, ruleMap);
+            if (!match.hasRule()) {
                 skippedNoBuyDirection++;
                 continue;
             }
-
-            Map<Long, CrmOffer> matched = new LinkedHashMap<>();
-            boolean hasRule = false;
-            for (String direction : buyDirections) {
-                List<CrmOfferRule> directionRules = ruleMap.get(direction);
-                if (directionRules == null || directionRules.isEmpty()) {
-                    continue;
-                }
-                hasRule = true;
-                for (CrmOffer offer : goodRows) {
-                    if (CrmOfferRuleMatcher.matchesAny(directionRules, offer)) {
-                        matched.put(offer.getId(), offer);
-                    }
-                }
-            }
-            if (!hasRule) {
-                skippedNoRule++;
-                continue;
-            }
-            if (matched.isEmpty()) {
+            if (match.getOffers().isEmpty()) {
                 skippedNoOffer++;
                 continue;
             }
-            String content = offerService.buildCopyText(new ArrayList<>(matched.values()),
-                    Collections.<String>emptyList());
+            String content = offerService.buildCopyText(match.getOffers(), Collections.<String>emptyList());
             contentGroups.computeIfAbsent(content, key -> new OfferContentGroup()).suppliers.add(supplier);
         }
 
@@ -138,9 +111,9 @@ public class SupplierGoodOfferScheduler {
             }
         }
         log.info("好价Offer供应商推送完成: runKey={}, goodOffers={}, suppliers={}, contentGroups={}, created={}, "
-                        + "duplicates={}, noBuyDirection={}, noRule={}, noMatchedOffer={}, failed={}",
+                        + "duplicates={}, noBuyDirectionOrRule={}, noMatchedOffer={}, failed={}",
                 runKey, goodRows.size(), suppliers.size(), contentGroups.size(), created, duplicates,
-                skippedNoBuyDirection, skippedNoRule, skippedNoOffer, failed);
+                skippedNoBuyDirection, skippedNoOffer, failed);
     }
 
     private int number(Object value) {

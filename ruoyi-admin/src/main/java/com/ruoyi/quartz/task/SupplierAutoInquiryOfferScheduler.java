@@ -18,7 +18,8 @@ import java.util.Map;
 
 /**
  * 供应商自动询Offer定时任务：每周一、周三、周四 10:00 扫描开启开关的供应商，
- * 读取当天日期尾数对应的字典祝福语，为每家供应商创建待审批微信任务。
+ * 读取当天日期尾数对应的字典祝福语，为每家供应商创建微信任务。
+ * 任务审批状态由微信任务页“询Offer任务自动审批”开关控制，默认待审批。
  */
 @Slf4j
 @Component("supplierAutoInquiryOfferScheduler")

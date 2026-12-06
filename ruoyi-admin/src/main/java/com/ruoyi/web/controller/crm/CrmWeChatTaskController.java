@@ -80,6 +80,36 @@ public class CrmWeChatTaskController extends BaseController {
         return success(taskService.updateTaskSendEnabled(Boolean.parseBoolean(value)));
     }
 
+    /** 供应商自动询Offer定时任务：新建任务是否自动审批。 */
+    @PreAuthorize("@ss.hasPermi('wechat:task:approve')")
+    @Log(title = "自动询Offer任务自动审批开关", businessType = BusinessType.UPDATE)
+    @PostMapping("/auto-inquiry-offer-approve/config")
+    public AjaxResult updateAutoInquiryOfferApproveConfig(@RequestBody(required = false) Map<String, Object> body) {
+        if (body == null || !body.containsKey("enabled")) {
+            return error("缺少enabled参数");
+        }
+        String value = String.valueOf(body.get("enabled"));
+        if (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value)) {
+            return error("enabled只能为true或false");
+        }
+        return success(taskService.updateAutoInquiryOfferAutoApproveEnabled(Boolean.parseBoolean(value)));
+    }
+
+    /** 好价Offer定时任务：新建任务是否自动审批。 */
+    @PreAuthorize("@ss.hasPermi('wechat:task:approve')")
+    @Log(title = "好价Offer任务自动审批开关", businessType = BusinessType.UPDATE)
+    @PostMapping("/good-offer-approve/config")
+    public AjaxResult updateGoodOfferApproveConfig(@RequestBody(required = false) Map<String, Object> body) {
+        if (body == null || !body.containsKey("enabled")) {
+            return error("缺少enabled参数");
+        }
+        String value = String.valueOf(body.get("enabled"));
+        if (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value)) {
+            return error("enabled只能为true或false");
+        }
+        return success(taskService.updateGoodOfferAutoApproveEnabled(Boolean.parseBoolean(value)));
+    }
+
     @PreAuthorize("@ss.hasPermi('wechat:task:query')")
     @GetMapping("/{id}")
     public AjaxResult getInfo(@PathVariable Long id) {

@@ -103,6 +103,7 @@
               <li><b>本次转发测试</b>：任务内容“早上好”，目标为 Jasmine、Grace  Liu 大唐电子 联系人、May、Jin、特斯拉并购委员会；5 个目标均已发送成功并写入 <code>send_target_success</code>。Jin 的微信选择框显示名是“Jin”，但直接搜“Jin”会被模糊搜索结果挤掉，系统会用联系人昵称“Jin-IT配件分销 征途数通”二次搜索后再勾选“Jin”。</li>
               <li><b>生成</b>：<code>autoTaskGenerateEnabled</code>、<code>taskGenerateScanSec</code>、<code>taskGenerateBatchSize</code>、<code>msgRetentionDays</code>。</li>
               <li><b>发送</b>：<code>autoSendEnabled</code>、<code>taskSendScanSec</code>、<code>taskSendMaxAttempts</code>、<code>taskSendScanBatchSize</code>、<code>taskSendRoundMax</code>、<code>taskSendBatchSize</code>、<code>autoSendAccount</code>。</li>
+              <li><b>定时任务自动审批</b>：<code>autoInquiryOfferAutoApproveEnabled</code> 控制供应商自动询Offer定时任务，<code>goodOfferAutoApproveEnabled</code> 控制好价Offer定时任务；两个开关默认关闭，关闭=待审批，开启=已审批待发送。仅影响定时任务新建的任务，不影响手工新增任务、消息录入生成的任务和客户询价回复任务。</li>
               <li><b>INQ 直接回复</b>：<code>inqMatchDayNo</code>，默认 2，表示昨天 00:00 至当前；该窗口同时用于客户 INQ 与供应商 OFFER 的关联。</li>
               <li><b>待跟进告警</b>：<code>offerFollowUpMaxAgeMin</code>，默认 360 分钟；超过该时效的历史 OFFER 补录后仍入库、生成任务，但不再推送“Offer待跟进”飞书消息。</li>
               <li><b>飞书机器人</b>：字典 <code>feishu_robot_config</code> 统一维护。旧机器人 <code>legacy_trace_offer</code> 只发 TRACE 预警和好价格 Offer；新机器人 <code>business_alert</code> 接收 Offer待跟进、失败聚合、供应商群配置、AI 通道故障/恢复、未关联供应商聊天以及其余业务告警。字典项：<code>dict_value=Webhook</code>、<code>css_class=Secret</code>、<code>remark=用途</code>。</li>
@@ -130,6 +131,20 @@
       <el-col :span="1.5"><el-button type="danger" plain icon="el-icon-delete" size="mini" :disabled="selectedRows.length === 0" @click="openDeleteDialog(null)" v-hasPermi="['wechat:task:remove']">批量删除</el-button></el-col>
       <span v-if="selectedRows.length" class="selection-tip">已选择 {{ selectedRows.length }} 条</span>
       <right-toolbar :showSearch.sync="showSearch" @queryTable="getList" />
+    </el-row>
+
+    <el-row :gutter="10" class="mb8 auto-approve-row">
+      <el-col :span="4" class="task-switch">
+        <span class="task-switch-label">询Offer任务自动审批</span>
+        <el-switch v-model="autoInquiryOfferAutoApproveEnabled" :disabled="taskSwitchesLoading || autoInquiryOfferApproveSaving" active-color="#13ce66" v-hasPermi="['wechat:task:approve']" @change="handleAutoInquiryOfferApproveChange" />
+      </el-col>
+      <el-col :span="4" class="task-switch">
+        <span class="task-switch-label">好价Offer任务自动审批</span>
+        <el-switch v-model="goodOfferAutoApproveEnabled" :disabled="taskSwitchesLoading || goodOfferApproveSaving" active-color="#13ce66" v-hasPermi="['wechat:task:approve']" @change="handleGoodOfferApproveChange" />
+      </el-col>
+      <el-col :span="16">
+        <span class="auto-approve-tip">仅控制定时任务新建任务：关闭=待审批，开启=已审批待发送</span>
+      </el-col>
     </el-row>
 
     <el-table v-loading="loading" :data="taskList" @selection-change="handleSelectionChange">
@@ -401,7 +416,7 @@
 </template>
 
 <script>
-import { listWechatTasks, getWechatTask, getWechatTaskConfig, setWechatTaskGenerateConfig, setWechatTaskSendConfig, approveWechatTask, batchApproveWechatTasks, batchRemoveWechatTasks, generateWechatTasks, sendWechatTasks, confirmWechatTaskNotSent, listManualWechatTaskSuppliers, createManualWechatTask, createManualApprovedWechatTask } from '@/api/crm/wechatTask'
+import { listWechatTasks, getWechatTask, getWechatTaskConfig, setWechatTaskGenerateConfig, setWechatTaskSendConfig, setAutoInquiryOfferApproveConfig, setGoodOfferApproveConfig, approveWechatTask, batchApproveWechatTasks, batchRemoveWechatTasks, generateWechatTasks, sendWechatTasks, confirmWechatTaskNotSent, listManualWechatTaskSuppliers, createManualWechatTask, createManualApprovedWechatTask } from '@/api/crm/wechatTask'
 import { getDicts } from '@/api/system/dict/data'
 
 export default {
@@ -414,9 +429,13 @@ export default {
       sending: false,
       autoTaskGenerateEnabled: false,
       autoSendEnabled: false,
+      autoInquiryOfferAutoApproveEnabled: false,
+      goodOfferAutoApproveEnabled: false,
       taskSwitchesLoading: false,
       taskGenerateSaving: false,
       taskSendSaving: false,
+      autoInquiryOfferApproveSaving: false,
+      goodOfferApproveSaving: false,
       showSearch: true,
       total: 0,
       taskList: [],
@@ -526,6 +545,8 @@ export default {
         const data = res.data || {}
         this.autoTaskGenerateEnabled = !!data.autoTaskGenerateEnabled
         this.autoSendEnabled = !!data.autoSendEnabled
+        this.autoInquiryOfferAutoApproveEnabled = !!data.autoInquiryOfferAutoApproveEnabled
+        this.goodOfferAutoApproveEnabled = !!data.goodOfferAutoApproveEnabled
       }).finally(() => { this.taskSwitchesLoading = false })
     },
     handleTaskGenerateChange(enabled) {
@@ -549,6 +570,28 @@ export default {
       }).catch(() => {
         this.autoSendEnabled = !target
       }).finally(() => { this.taskSendSaving = false })
+    },
+    handleAutoInquiryOfferApproveChange(enabled) {
+      const target = !!enabled
+      this.autoInquiryOfferApproveSaving = true
+      setAutoInquiryOfferApproveConfig(target).then(res => {
+        const data = res.data || {}
+        this.autoInquiryOfferAutoApproveEnabled = typeof data.autoInquiryOfferAutoApproveEnabled === 'boolean' ? data.autoInquiryOfferAutoApproveEnabled : target
+        this.$modal.msgSuccess(data.message || (target ? '询Offer任务自动审批已开启' : '询Offer任务自动审批已关闭'))
+      }).catch(() => {
+        this.autoInquiryOfferAutoApproveEnabled = !target
+      }).finally(() => { this.autoInquiryOfferApproveSaving = false })
+    },
+    handleGoodOfferApproveChange(enabled) {
+      const target = !!enabled
+      this.goodOfferApproveSaving = true
+      setGoodOfferApproveConfig(target).then(res => {
+        const data = res.data || {}
+        this.goodOfferAutoApproveEnabled = typeof data.goodOfferAutoApproveEnabled === 'boolean' ? data.goodOfferAutoApproveEnabled : target
+        this.$modal.msgSuccess(data.message || (target ? '好价Offer任务自动审批已开启' : '好价Offer任务自动审批已关闭'))
+      }).catch(() => {
+        this.goodOfferAutoApproveEnabled = !target
+      }).finally(() => { this.goodOfferApproveSaving = false })
     },
     handleQuery() {
       this.queryParams.pageNum = 1
@@ -843,6 +886,8 @@ export default {
 .selection-tip { margin-left: 10px; line-height: 28px; color: #909399; font-size: 12px; }
 .task-switch { line-height: 28px; white-space: nowrap; }
 .task-switch-label { margin-right: 6px; color: #606266; font-size: 13px; }
+.auto-approve-row { margin-top: -8px; }
+.auto-approve-tip { line-height: 28px; color: #909399; font-size: 12px; }
 .manual-filter-row { display: flex; gap: 8px; width: 100%; }
 .manual-filter-row .el-input { width: 260px; }
 .manual-filter-row .el-select { width: 260px; }

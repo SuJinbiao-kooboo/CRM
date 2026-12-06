@@ -655,6 +655,20 @@ public class WeChatGatewayService {
                 "任务自动发送已开启", "任务自动发送已关闭，仅允许人工发送扫描");
     }
 
+    /** 更新供应商自动询Offer任务的自动审批开关；写入 wechat_analysis_config.autoInquiryOfferAutoApproveEnabled。 */
+    public Map<String, Object> updateAutoInquiryOfferAutoApproveEnabled(boolean enabled) {
+        return updateAnalysisSwitch("autoInquiryOfferAutoApproveEnabled", enabled, 218L,
+                "自动询Offer任务自动审批已开启，新建任务将直接进入已审批待发送",
+                "自动询Offer任务自动审批已关闭，新建任务保持待审批");
+    }
+
+    /** 更新好价Offer任务的自动审批开关；写入 wechat_analysis_config.goodOfferAutoApproveEnabled。 */
+    public Map<String, Object> updateGoodOfferAutoApproveEnabled(boolean enabled) {
+        return updateAnalysisSwitch("goodOfferAutoApproveEnabled", enabled, 219L,
+                "好价Offer任务自动审批已开启，新建任务将直接进入已审批待发送",
+                "好价Offer任务自动审批已关闭，新建任务保持待审批");
+    }
+
     private Map<String, Object> updateAnalysisSwitch(String label, boolean enabled, Long defaultSort,
                                                      String enabledMessage, String disabledMessage) {
         SysDictData query = new SysDictData();

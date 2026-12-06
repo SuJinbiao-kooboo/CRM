@@ -278,11 +278,12 @@ public class WeChatOfferTaskService {
     }
 
     /**
-     * 自动询Offer定时任务：按单个供应商创建待审批任务，供应商的多个销售群写入同一条任务。
+     * 自动询Offer定时任务：按单个供应商创建任务，供应商的多个销售群写入同一条任务。
      *
      * <p>sourceLocalId 为当天 yyyyMMdd，pnNormalized 携带供应商 ID，
      * 配合 wechat_offer_task.uk_source_task_pn 实现同日幂等；Quartz 重跑或人工补跑不会重复建任务。
-     * 即使供应商开启“自动审批”，这里也固定创建“待审批”，不自动发送。</p>
+     * 审批状态由任务列表页“询Offer任务自动审批”开关统一控制：关闭时写入待审批，
+     * 开启时写入已审批待发送；供应商级 auto_approve 不影响本定时任务。</p>
      *
      * @param supplier 已启用且开启自动询Offer的供应商
      * @param content  祝福语 + 询价正文
@@ -352,6 +353,7 @@ public class WeChatOfferTaskService {
         }
         task.setSendTargetSuccess("[]");
         task.setSendContent(normalizedContent);
+        boolean autoApprove = config.bool("autoInquiryOfferAutoApproveEnabled", false);
         task.setHandleStatus(STATUS_PENDING_APPROVAL);
         task.setSendAttempts(0);
         task.setRemark("自动询Offer，供应商 " + supplier.getSupplierCode() + " "
@@ -359,8 +361,22 @@ public class WeChatOfferTaskService {
         task.setCreateBy(AUTO_INQUIRY_OPERATOR);
         task.setUpdateBy(AUTO_INQUIRY_OPERATOR);
 
-        if (taskMapper.insertTaskIgnore(task) > 0 && task.getId() != null) {
+        boolean inserted = taskMapper.insertTaskIgnore(task) > 0 && task.getId() != null;
+        if (inserted) {
             taskIds.add(task.getId());
+            if (autoApprove) {
+                WeChatOfferTask approval = new WeChatOfferTask();
+                approval.setId(task.getId());
+                approval.setHandleStatus(STATUS_APPROVED);
+                approval.setOfferPrice(task.getOfferPrice());
+                approval.setSendTarget(task.getSendTarget());
+                approval.setSendContent(task.getSendContent());
+                approval.setApprovalReason("自动询Offer任务自动审批");
+                approval.setApprovedBy(AUTO_INQUIRY_OPERATOR);
+                approval.setApprovedAt(new Date());
+                approval.setUpdateBy(AUTO_INQUIRY_OPERATOR);
+                taskMapper.updateApproval(approval);
+            }
         } else {
             duplicateCount++;
         }
@@ -373,16 +389,18 @@ public class WeChatOfferTaskService {
         out.put("duplicates", duplicateCount);
         out.put("taskIds", taskIds);
         out.put("targetCount", allTargets.size());
-        out.put("handleStatus", STATUS_PENDING_APPROVAL);
+        out.put("handleStatus", inserted && autoApprove ? STATUS_APPROVED : STATUS_PENDING_APPROVAL);
+        out.put("autoApprove", autoApprove);
         out.put("message", "自动询Offer任务完成：创建 " + taskIds.size() + " 条，重复跳过 "
-                + duplicateCount + " 条，状态为待审批");
+                + duplicateCount + " 条，状态为" + (inserted && autoApprove ? "已审批待发送" : "待审批"));
         return out;
     }
 
     /**
      * 好价Offer定时推送：内容完全相同的多个供应商合并为一条任务，发送目标合并去重。
      *
-     * <p>审批状态读取供应商列表“自动审批”：所有合并供应商都开启时才自动审批，否则保持待审批。
+     * <p>审批状态由任务列表页“好价Offer任务自动审批”开关统一控制：关闭时保持待审批，
+     * 开启时直接写入已审批待发送；不再读取供应商级 auto_approve。
      * sourceLocalId 使用本次执行时刻 yyyyMMddHHmm，pnNormalized 使用内容摘要，
      * 配合唯一键保证同一分钟同一内容只入库一次。</p>
      */
@@ -405,7 +423,7 @@ public class WeChatOfferTaskService {
 
         Map<String, WeChatTaskTarget> targetMap = new LinkedHashMap<>();
         List<String> supplierCodes = new ArrayList<>();
-        boolean autoApprove = true;
+        boolean autoApprove = config.bool("goodOfferAutoApproveEnabled", false);
         for (CrmSupplier supplier : suppliers) {
             if (supplier == null || supplier.getId() == null) {
                 throw new ServiceException("供应商不能为空");
@@ -416,8 +434,6 @@ public class WeChatOfferTaskService {
                 throw new ServiceException("供应商不可用：" + StringUtils.defaultString(supplier.getSupplierName()));
             }
             supplierCodes.add(supplier.getSupplierCode());
-            autoApprove = autoApprove
-                    && supplier.getAutoApprove() != null && supplier.getAutoApprove() == 1;
             for (String group : partyService.groups(supplier.getPurchaseGroup())) {
                 String targetName = StringUtils.trimToEmpty(group);
                 if (targetName.isEmpty()) {
@@ -471,7 +487,7 @@ public class WeChatOfferTaskService {
             approval.setOfferPrice(task.getOfferPrice());
             approval.setSendTarget(task.getSendTarget());
             approval.setSendContent(task.getSendContent());
-            approval.setApprovalReason("供应商自动审批");
+            approval.setApprovalReason("好价Offer任务自动审批");
             approval.setApprovedBy(GOOD_OFFER_OPERATOR);
             approval.setApprovedAt(new Date());
             approval.setUpdateBy(GOOD_OFFER_OPERATOR);
@@ -549,11 +565,13 @@ public class WeChatOfferTaskService {
         }
     }
 
-    /** 任务列表页的两个自动开关状态，配置统一存放在 wechat_analysis_config。 */
+    /** 任务列表页的自动开关状态，配置统一存放在 wechat_analysis_config。 */
     public Map<String, Object> taskSwitches() {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("autoTaskGenerateEnabled", config.bool("autoTaskGenerateEnabled", false));
         out.put("autoSendEnabled", config.bool("autoSendEnabled", false));
+        out.put("autoInquiryOfferAutoApproveEnabled", config.bool("autoInquiryOfferAutoApproveEnabled", false));
+        out.put("goodOfferAutoApproveEnabled", config.bool("goodOfferAutoApproveEnabled", false));
         return out;
     }
 
@@ -566,6 +584,18 @@ public class WeChatOfferTaskService {
     public Map<String, Object> updateTaskSendEnabled(boolean enabled) {
         Map<String, Object> out = gateway.updateTaskSendEnabled(enabled);
         out.put("autoSendEnabled", enabled);
+        return out;
+    }
+
+    public Map<String, Object> updateAutoInquiryOfferAutoApproveEnabled(boolean enabled) {
+        Map<String, Object> out = gateway.updateAutoInquiryOfferAutoApproveEnabled(enabled);
+        out.put("autoInquiryOfferAutoApproveEnabled", enabled);
+        return out;
+    }
+
+    public Map<String, Object> updateGoodOfferAutoApproveEnabled(boolean enabled) {
+        Map<String, Object> out = gateway.updateGoodOfferAutoApproveEnabled(enabled);
+        out.put("goodOfferAutoApproveEnabled", enabled);
         return out;
     }
 

@@ -35,6 +35,16 @@ export function setWechatTaskSendConfig(enabled) {
   return request({ url: '/crm/wechat-task/send/config', method: 'post', data: { enabled: enabled } })
 }
 
+/** 供应商自动询Offer定时任务：新建任务是否自动审批。 */
+export function setAutoInquiryOfferApproveConfig(enabled) {
+  return request({ url: '/crm/wechat-task/auto-inquiry-offer-approve/config', method: 'post', data: { enabled: enabled } })
+}
+
+/** 好价Offer定时任务：新建任务是否自动审批。 */
+export function setGoodOfferApproveConfig(enabled) {
+  return request({ url: '/crm/wechat-task/good-offer-approve/config', method: 'post', data: { enabled: enabled } })
+}
+
 export function approveWechatTask(id, data) {
   return request({ url: '/crm/wechat-task/' + id + '/approve', method: 'post', data: data })
 }

@@ -409,8 +409,8 @@ public class WeChatOfferTaskService {
      *
      * <p>审批状态优先读取任务列表页“好价Offer任务自动审批”开关：开启时直接写入已审批待发送；
      * 关闭时回退到供应商级 auto_approve，只有所有合并供应商都开启才自动审批，否则保持待审批。
-     * sourceLocalId 使用本次执行时刻 yyyyMMddHHmm，pnNormalized 使用内容摘要，
-     * 配合唯一键保证同一分钟同一内容只入库一次。</p>
+     * sourceLocalId 使用执行日期 yyyyMMdd，pnNormalized 使用内容摘要，
+     * 配合唯一键保证同一自然日同一内容只入库一次，一天多轮定时不重复建任务。</p>
      */
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> createSupplierGoodOfferTask(List<CrmSupplier> suppliers, String content, String runKey) {
@@ -428,6 +428,8 @@ public class WeChatOfferTaskService {
         if (!timeKey.matches("\\d{8,14}")) {
             throw new ServiceException("好价Offer执行标识必须为yyyyMMddHHmm");
         }
+        // 同一自然日内内容相同只建一次，避免一天多轮定时任务重复生成、重复推送。
+        String dayKey = timeKey.substring(0, 8);
 
         Map<String, WeChatTaskTarget> targetMap = new LinkedHashMap<>();
         List<String> supplierCodes = new ArrayList<>();
@@ -465,7 +467,7 @@ public class WeChatOfferTaskService {
         String taskKey = GOOD_OFFER_SOURCE_USERNAME + "_" + Md5Utils.hash(normalizedContent);
         WeChatOfferTask task = new WeChatOfferTask();
         task.setSourceUsername(GOOD_OFFER_SOURCE_USERNAME);
-        task.setSourceLocalId(Long.parseLong(timeKey));
+        task.setSourceLocalId(Long.parseLong(dayKey));
         task.setSourceMessageTime(new Date());
         task.setSourceCategory("OTHER");
         task.setTaskSource(TASK_SOURCE_GOOD_OFFER);
@@ -791,6 +793,7 @@ public class WeChatOfferTaskService {
         boolean externalOffer = "OFFER".equalsIgnoreCase(message.getMsgCategory());
         List<String> skips = new ArrayList<>();
         List<String> manualReasons = new ArrayList<>();
+        Map<String, SupplierInquiryGroup> inquiryGroups = new LinkedHashMap<>();
         for (CrmOffer offer : offers) {
             String pn = PnUtils.normalize(offer.getProductCode());
             if (pn.isEmpty()) {
@@ -798,7 +801,6 @@ public class WeChatOfferTaskService {
                 continue;
             }
             if (externalInquiry) {
-                int taskResult;
                 if (isCooperationAtLeastB(party.getSupplier())) {
                     Set<String> directions = partyService.directionTokens(offer.getProductType(), offer.getProductBrand());
                     if (directions.isEmpty()) {
@@ -812,25 +814,31 @@ public class WeChatOfferTaskService {
                         skips.add(pn + ":NO_TARGET");
                         continue;
                     }
-                    taskResult = createTask(message, offer, TASK_SUPPLIER_INQUIRY, targets, null, "供应商询价",
-                            autoApproveBySupplierCode, autoApproveTaskIds);
+                    String productType = StringUtils.trimToEmpty(offer.getProductType());
+                    String groupKey = productType + "\u0000" + targetSignature(targets);
+                    SupplierInquiryGroup group = inquiryGroups.get(groupKey);
+                    if (group == null) {
+                        group = new SupplierInquiryGroup(productType, targets);
+                        inquiryGroups.put(groupKey, group);
+                    }
+                    group.offers.add(offer);
                 } else {
                     CrmOffer replyOffer = findSystemReplyOffer(offer);
                     List<WeChatTaskTarget> targets = Collections.singletonList(new WeChatTaskTarget(
                             message.getName(), party.getSupplier().getSupplierCode(), party.getSupplier().getSupplierName()));
                     String sendContent = replyOffer == null ? noStockLine(offer) : systemReplyLine(offer, replyOffer);
                     String remark = replyOffer == null ? "客户回复No stock" : "客户回复系统报价";
-                    taskResult = createTask(message, offer, TASK_CUSTOMER_REPLY, targets,
+                    int taskResult = createTask(message, offer, TASK_CUSTOMER_REPLY, targets,
                             offerSnapshot(message, offer), remark, sendContent,
                             replyOffer == null ? null : replyOffer.getPriceOffer(),
                             systemReplySnapshot(offer, replyOffer), autoApproveBySupplierCode,
                             autoApproveTaskIds);
-                }
-                if (taskResult == TASK_INSERTED) {
-                    result.created++;
-                }
-                if (taskResult > 0) {
-                    result.handled++;
+                    if (taskResult == TASK_INSERTED) {
+                        result.created++;
+                    }
+                    if (taskResult > 0) {
+                        result.handled++;
+                    }
                 }
             } else if (externalOffer) {
                 Set<String> directions = partyService.directionTokens(offer.getProductType(), offer.getProductBrand());
@@ -852,6 +860,18 @@ public class WeChatOfferTaskService {
                     if (taskResult > 0) {
                         result.handled++;
                     }
+                }
+            }
+        }
+        if (externalInquiry) {
+            for (SupplierInquiryGroup group : inquiryGroups.values()) {
+                int taskResult = createSupplierInquiryBatchTask(message, group,
+                        autoApproveBySupplierCode, autoApproveTaskIds);
+                if (taskResult == TASK_INSERTED) {
+                    result.created++;
+                }
+                if (taskResult > 0) {
+                    result.handled++;
                 }
             }
         }
@@ -1002,6 +1022,69 @@ public class WeChatOfferTaskService {
                 ? TASK_EXISTS : TASK_NOT_CREATED;
     }
 
+    /** 供应商询价批量任务：同一产品类型、同一目标群集合的多个料号合并成一条 INQ。 */
+    private int createSupplierInquiryBatchTask(WeChatMessage message, SupplierInquiryGroup group,
+                                               Map<String, Boolean> autoApproveBySupplierCode,
+                                               List<Long> autoApproveTaskIds) throws Exception {
+        List<WeChatTaskTarget> targetList = new ArrayList<>(group.targets);
+        if (targetList.isEmpty() || group.offers.isEmpty()) {
+            return TASK_NOT_CREATED;
+        }
+        List<OfferTextLine> rows = new ArrayList<>();
+        for (CrmOffer offer : group.offers) {
+            OfferTextLine line = new OfferTextLine();
+            line.setPartNumber(offer.getProductCode());
+            line.setQuantity(offer.getQuantity());
+            rows.add(line);
+        }
+        String content = OfferTextFormatter.formatInqSendText(rows, Collections.<String>emptyList());
+        if (StringUtils.isBlank(content)) {
+            return TASK_NOT_CREATED;
+        }
+        if (content.length() > MANUAL_CONTENT_MAX_LENGTH) {
+            log.warn("供应商询价内容超过{}字符，已跳过: type={}, pnCount={}, targetCount={}",
+                    MANUAL_CONTENT_MAX_LENGTH, group.productType, group.offers.size(), targetList.size());
+            return TASK_NOT_CREATED;
+        }
+        String typeLabel = StringUtils.defaultIfBlank(group.productType, "未分类");
+        String batchKey = Md5Utils.hash(batchOfferKey(group.offers) + "|" + targetSignature(targetList));
+        WeChatOfferTask task = baseTask(message);
+        task.setTaskType(TASK_SUPPLIER_INQUIRY);
+        task.setDeliveryMode(deliveryModeForTaskType(TASK_SUPPLIER_INQUIRY));
+        task.setPnOriginal("批量询价(" + group.offers.size() + "项)");
+        task.setPnNormalized("BATCH_" + batchKey);
+        task.setProductType(group.productType);
+        task.setQty(null);
+        task.setOfferPrice(null);
+        task.setSendTarget(jackson.writeValueAsString(targetList));
+        task.setSendTargetSuccess("[]");
+        task.setSendContent(content);
+        task.setOfferJson(batchOfferSnapshot(message, group.offers));
+        task.setRemark(clip("供应商询价，按产品类型【" + typeLabel + "】合并 "
+                + group.offers.size() + " 项，发送目标 " + targetList.size() + " 个", 900));
+        if (taskMapper.insertTaskIgnore(task) > 0) {
+            if (task.getId() != null && allTargetsAutoApprove(targetList, autoApproveBySupplierCode)) {
+                autoApproveTaskIds.add(task.getId());
+            }
+            return TASK_INSERTED;
+        }
+        return taskMapper.selectByUnique(task.getSourceUsername(), task.getSourceLocalId(),
+                task.getTaskType(), task.getPnNormalized(), task.getSendType()) != null
+                ? TASK_EXISTS : TASK_NOT_CREATED;
+    }
+
+    /** 目标群集合签名：同一产品类型下目标供应商群一致才允许合并。 */
+    private String targetSignature(List<WeChatTaskTarget> targets) {
+        List<String> names = new ArrayList<>();
+        for (WeChatTaskTarget target : targets) {
+            if (target != null) {
+                names.add(StringUtils.defaultString(target.getName()));
+            }
+        }
+        Collections.sort(names);
+        return String.join("\u0001", names);
+    }
+
     /** 批量任务幂等键只依赖 Offer 主键，避免跨天重试时日期表头变化导致重复任务。 */
     private String batchOfferKey(List<CrmOffer> offers) {
         List<String> keys = new ArrayList<>();
@@ -1077,6 +1160,17 @@ public class WeChatOfferTaskService {
     private static final class MatchResult {
         private final List<WeChatTaskTarget> targets = new ArrayList<>();
         private String json;
+    }
+
+    private static final class SupplierInquiryGroup {
+        private final String productType;
+        private final List<WeChatTaskTarget> targets;
+        private final List<CrmOffer> offers = new ArrayList<>();
+
+        private SupplierInquiryGroup(String productType, List<WeChatTaskTarget> targets) {
+            this.productType = productType;
+            this.targets = new ArrayList<>(targets);
+        }
     }
 
     private static final class CustomerPushContentGroup {
@@ -1398,6 +1492,11 @@ public class WeChatOfferTaskService {
         }
     }
 
+    /** 批量任务没有单一料号价格，禁止审批时按价格重建整段文案。 */
+    private boolean isBatchTask(WeChatOfferTask task) {
+        return task != null && StringUtils.startsWith(task.getPnNormalized(), "BATCH_");
+    }
+
     public int approve(WeChatOfferTask form) {
         if (form == null || form.getId() == null) {
             throw new ServiceException("任务ID不能为空");
@@ -1422,8 +1521,10 @@ public class WeChatOfferTaskService {
         validateTargets(parseTargets(form.getSendTarget()));
         if (form.getOfferPrice() == null) {
             form.setOfferPrice(existing.getOfferPrice());
-        } else if (!TASK_MANUAL_SEND.equals(existing.getTaskType())
+        } else if (!isBatchTask(existing)
+                && !TASK_MANUAL_SEND.equals(existing.getTaskType())
                 && !TASK_SUPPLIER_INQUIRY.equals(existing.getTaskType())
+                && !TASK_SUPPLIER_GOOD_OFFER.equals(existing.getTaskType())
                 && !java.util.Objects.equals(form.getOfferPrice(), existing.getOfferPrice())
                 && (form.getSendContent() == null || StringUtils.equals(form.getSendContent(),
                         StringUtils.defaultString(existing.getSendContent())))) {

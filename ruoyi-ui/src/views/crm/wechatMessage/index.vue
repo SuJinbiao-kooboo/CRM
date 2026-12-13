@@ -444,7 +444,9 @@ export default {
     }
   },
   created() {
-    this.dateRange = this.last30Days()
+    if (!this.dateRange || !this.dateRange.length) {
+      this.dateRange = this.last30Days()
+    }
     this.handleQuery()
     this.loadStats()
   },

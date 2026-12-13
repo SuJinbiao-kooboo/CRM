@@ -19,6 +19,7 @@ import com.ruoyi.common.core.controller.BaseController;
 import com.ruoyi.common.core.domain.AjaxResult;
 import com.ruoyi.common.core.page.TableDataInfo;
 import com.ruoyi.common.enums.BusinessType;
+import com.ruoyi.common.utils.StringUtils;
 import com.ruoyi.crm.domain.CrmSalesOrder;
 import com.ruoyi.crm.service.ICrmSalesOrderService;
 
@@ -35,6 +36,12 @@ public class SalesOrderController extends BaseController {
     @PreAuthorize("@ss.hasPermi('crm:salesOrder:list')")
     @GetMapping("/list")
     public TableDataInfo list(CrmSalesOrder order) {
+        order.setOrderNo(StringUtils.trim(order.getOrderNo()));
+        order.setPn(StringUtils.trim(order.getPn()));
+        order.setCustomerName(StringUtils.trim(order.getCustomerName()));
+        order.setSupplierName(StringUtils.trim(order.getSupplierName()));
+        order.setKeyword(StringUtils.trim(order.getKeyword()));
+        order.setStatus(StringUtils.trim(order.getStatus()));
         startPage();
         List<CrmSalesOrder> list = salesOrderService.selectSalesOrderList(order);
         return getDataTable(list);

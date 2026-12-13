@@ -85,6 +85,36 @@
             <if test="orderNo != null and orderNo != ''">and o.order_no like concat('%', #{orderNo}, '%')</if>
             <if test="pn != null and pn != ''">and o.pn like concat('%', #{pn}, '%')</if>
             <if test="status != null and status != ''">and o.status = #{status}</if>
+            <if test="customerName != null and customerName != ''">
+                and (c.supplier_name like concat('%', #{customerName}, '%')
+                  or c.supplier_short_name like concat('%', #{customerName}, '%')
+                  or c.supplier_alias like concat('%', #{customerName}, '%')
+                  or c.supplier_code like concat('%', #{customerName}, '%'))
+            </if>
+            <if test="supplierName != null and supplierName != ''">
+                and (s.supplier_name like concat('%', #{supplierName}, '%')
+                  or s.supplier_short_name like concat('%', #{supplierName}, '%')
+                  or s.supplier_alias like concat('%', #{supplierName}, '%')
+                  or s.supplier_code like concat('%', #{supplierName}, '%'))
+            </if>
+            <if test="keyword != null and keyword != ''">
+                and (o.order_no like concat('%', #{keyword}, '%')
+                  or o.customer_po_no like concat('%', #{keyword}, '%')
+                  or o.pi_me_no like concat('%', #{keyword}, '%')
+                  or o.customer_pi_no like concat('%', #{keyword}, '%')
+                  or o.po_me_no like concat('%', #{keyword}, '%')
+                  or o.supplier_pi_no like concat('%', #{keyword}, '%')
+                  or o.ci_our_file like concat('%', #{keyword}, '%')
+                  or o.ci_supplier_file like concat('%', #{keyword}, '%')
+                  or c.supplier_name like concat('%', #{keyword}, '%')
+                  or c.supplier_short_name like concat('%', #{keyword}, '%')
+                  or c.supplier_alias like concat('%', #{keyword}, '%')
+                  or c.supplier_code like concat('%', #{keyword}, '%')
+                  or s.supplier_name like concat('%', #{keyword}, '%')
+                  or s.supplier_short_name like concat('%', #{keyword}, '%')
+                  or s.supplier_alias like concat('%', #{keyword}, '%')
+                  or s.supplier_code like concat('%', #{keyword}, '%'))
+            </if>
             <if test="params != null and params.beginTime != null and params.beginTime != ''">
                 and o.order_date &gt;= #{params.beginTime}
             </if>

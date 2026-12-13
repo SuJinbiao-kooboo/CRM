@@ -109,7 +109,15 @@ export default {
     this.getList()
   },
   methods: {
+    trimQueryParams() {
+      ['pn', 'orderNo', 'snNo'].forEach(key => {
+        if (typeof this.queryParams[key] === 'string') {
+          this.queryParams[key] = this.queryParams[key].trim()
+        }
+      })
+    },
     getList() {
+      this.trimQueryParams()
       this.loading = true
       listSalesOrderSn(this.queryParams).then(response => {
         this.snList = (response.rows || []).map(row => {

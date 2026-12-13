@@ -92,6 +92,9 @@ public class CrmSalesOrder extends BaseEntity {
     private String customerContactName;
     private String supplierContactName;
 
+    /** 综合搜索：订单号、客户/供应商、PO/PI/CI 单号 */
+    private String keyword;
+
     /** 数据库附件数量（列表展示用，不落库） */
     private Integer attachmentCount;
 }

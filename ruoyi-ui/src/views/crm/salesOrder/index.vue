@@ -4,6 +4,15 @@
       <el-form-item label="PN号" prop="pn">
         <el-input v-model="queryParams.pn" placeholder="请输入PN号" clearable style="width: 180px" @keyup.enter.native="handleQuery" />
       </el-form-item>
+      <el-form-item label="客户" prop="customerName">
+        <el-input v-model="queryParams.customerName" placeholder="客户名称/编号" clearable style="width: 170px" @keyup.enter.native="handleQuery" />
+      </el-form-item>
+      <el-form-item label="供应商" prop="supplierName">
+        <el-input v-model="queryParams.supplierName" placeholder="供应商名称/编号" clearable style="width: 170px" @keyup.enter.native="handleQuery" />
+      </el-form-item>
+      <el-form-item label="单号搜索" prop="keyword">
+        <el-input v-model="queryParams.keyword" placeholder="订单号/PO/PI/CI/客户/供应商" clearable style="width: 260px" @keyup.enter.native="handleQuery" />
+      </el-form-item>
       <el-form-item label="订单日期">
         <el-date-picker v-model="dateRange" type="daterange" value-format="yyyy-MM-dd" range-separator="至"
           start-placeholder="开始日期" end-placeholder="结束日期" style="width: 250px" />
@@ -143,7 +152,7 @@ export default {
       orderList: [],
       total: 0,
       dateRange: [],
-      queryParams: { pageNum: 1, pageSize: 10, pn: '', status: '', params: {} },
+      queryParams: { pageNum: 1, pageSize: 10, pn: '', customerName: '', supplierName: '', keyword: '', status: '', params: {} },
       partnerOptions: [],
       statusOptions: STATUS_OPTIONS,
       cooperationOptions: COOPERATION_OPTIONS,
@@ -195,7 +204,15 @@ export default {
     Object.keys(this._saveTimers).forEach(key => clearTimeout(this._saveTimers[key]))
   },
   methods: {
+    trimQueryParams() {
+      ['pn', 'customerName', 'supplierName', 'keyword', 'status'].forEach(key => {
+        if (typeof this.queryParams[key] === 'string') {
+          this.queryParams[key] = this.queryParams[key].trim()
+        }
+      })
+    },
     getQueryParams() {
+      this.trimQueryParams()
       const query = JSON.parse(JSON.stringify(this.queryParams))
       query.params = query.params || {}
       query.params.beginTime = this.dateRange && this.dateRange[0] ? this.dateRange[0] : undefined
@@ -391,6 +408,9 @@ export default {
       this.dateRange = []
       this.resetForm('queryForm')
       this.queryParams.pn = ''
+      this.queryParams.customerName = ''
+      this.queryParams.supplierName = ''
+      this.queryParams.keyword = ''
       this.queryParams.status = ''
       this.handleQuery()
     },

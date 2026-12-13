@@ -28,6 +28,14 @@ export const ORDER_FILE_GROUPS = [
       { prop: 'photoSupplierFile', label: '照片存档', hint: '供应商照片' },
       { prop: 'snSupplierFile', label: 'SN文件', hint: '供应商SN' }
     ]
+  },
+  {
+    key: 'other',
+    title: '其他文件',
+    subtitle: '无法归类的往来文件、压缩包、视频及其他资料',
+    slots: [
+      { prop: 'otherFile', label: '其他文件', hint: '支持多文件' }
+    ]
   }
 ]
 

@@ -8,7 +8,7 @@
       >
         <div class="file-group-header">
           <div class="file-group-title">
-            <i :class="group.key === 'customer' ? 'el-icon-user-solid' : 'el-icon-office-building'"></i>
+            <i :class="fileGroupIcon(group)"></i>
             <span>{{ group.title }}</span>
             <span class="file-group-count">{{ groupFileCount(group) }} 个文件</span>
           </div>
@@ -102,7 +102,7 @@ export default {
       files: [],
       loading: false,
       uploading: {},
-      accept: 'image/*,.pdf,.xls,.xlsx,.csv,.doc,.docx,.txt',
+      accept: '',
       previewOpen: false,
       previewTitle: '',
       previewType: '',
@@ -140,6 +140,15 @@ export default {
       return group.slots.reduce((count, slot) => {
         return count + this.filesOf(slot.prop).length + this.legacyList(slot.prop).length
       }, 0)
+    },
+    fileGroupIcon(group) {
+      if (group.key === 'customer') {
+        return 'el-icon-user-solid'
+      }
+      if (group.key === 'supplier') {
+        return 'el-icon-office-building'
+      }
+      return 'el-icon-folder-opened'
     },
     filesOf(fieldKey) {
       return this.files.filter(file => file.fieldKey === fieldKey)
@@ -316,11 +325,13 @@ export default {
 .file-group { min-width: 0; padding: 14px; border: 1px solid transparent; border-radius: 8px; }
 .file-group--customer { border-color: #b9d7ff; background: linear-gradient(180deg, #eef6ff 0%, #f8fbff 100%); }
 .file-group--supplier { border-color: #ffd591; background: linear-gradient(180deg, #fff5e6 0%, #fffbf2 100%); }
+.file-group--other { grid-column: 1 / -1; border-color: #d3dce6; background: linear-gradient(180deg, #f4f6f8 0%, #fbfcfd 100%); }
 .file-group-header { margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px dashed #c6dfff; }
 .file-group--supplier .file-group-header { border-bottom-color: #ffd591; }
 .file-group-title { display: flex; align-items: center; gap: 6px; color: #303133; font-size: 14px; font-weight: 700; }
 .file-group--customer .file-group-title i { color: #409eff; }
 .file-group--supplier .file-group-title i { color: #e6a23c; }
+.file-group--other .file-group-title i { color: #606266; }
 .file-group-count { margin-left: auto; color: #909399; font-size: 12px; font-weight: 400; }
 .file-group-subtitle { margin-top: 4px; color: #909399; font-size: 12px; }
 .file-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }

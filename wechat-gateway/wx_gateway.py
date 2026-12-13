@@ -31,7 +31,7 @@
     sort_seq  排序键(增量断点)    md5        消息md5(媒体消息)
 """
 from __future__ import annotations
-import argparse, atexit, datetime, json, os, random, re, shutil, sqlite3, sys, tempfile, threading, time, xml.etree.ElementTree as ET
+import argparse, atexit, datetime, json, os, random, re, shutil, sqlite3, sys, tempfile, threading, time, unicodedata, xml.etree.ElementTree as ET
 
 try:
     os.system("chcp 65001 >nul 2>&1")
@@ -1222,6 +1222,82 @@ def cmd_batch_send(args):
     log("批量发送结束: 成功 %d/%d" % (ok_total, len(targets)))
 
 
+_GROUP_GENERIC_WORDS = (
+    "销售订单群", "采购订单群", "订单群", "订单", "銷售群", "销售群",
+    "下单群", "下單群", "采购群", "採購群", "商务群", "商務群", "服务群",
+    "服務群", "交流群", "合作群", "信息分享", "亦钟人", "亦鍾人", "亦锺人",
+    "新群", "群", "vip", "vvip",
+)
+
+_GROUP_PRODUCT_WORDS = (
+    "服务器", "伺服器", "内存", "記憶體", "硬盘", "硬碟", "网卡", "網卡",
+    "交换机", "交換機", "存储", "存儲", "颗粒", "显卡", "顯卡", "电源",
+    "電源", "主板", "散热", "散熱", "整机", "整機", "配件",
+)
+
+_ALIAS_ASCII_STOP = {
+    "m", "e", "order", "group", "ordergroup", "llc", "ltd", "limited",
+    "co", "company", "inc", "corp", "corporation", "intl", "international",
+    "trading", "cpu", "gpu", "ram", "ssd", "hdd", "nas", "rmb", "usd", "hkd",
+}
+
+
+def _alias_norm(text):
+    text = unicodedata.normalize("NFKC", str(text or "")).lower()
+    return re.sub(r"[\s\W_]+", "", text, flags=re.UNICODE)
+
+
+def _group_alias_tokens(name):
+    """从目标群名里提取能识别公司的词，去掉「亦钟人/订单群/CPU」这类通用词。"""
+    text = unicodedata.normalize("NFKC", str(name or "")).lower()
+    for word in sorted(_GROUP_GENERIC_WORDS, key=len, reverse=True):
+        text = text.replace(word, " ")
+    tokens = []
+    for part in re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]+", text):
+        if part in _ALIAS_ASCII_STOP:
+            continue
+        for word in sorted(_GROUP_PRODUCT_WORDS, key=len, reverse=True):
+            part = part.replace(word, " ")
+        for item in part.split():
+            if len(item) >= 2 and item not in _ALIAS_ASCII_STOP and item not in tokens:
+                tokens.append(item)
+    return tokens
+
+
+def _resolve_group_alias(db, name):
+    """群改名后，用公司词在微信群显示名里做唯一匹配。
+
+    只接受唯一命中；多候选或没命中都返回 None，避免把询价发到错误的群。
+    原名本身存在的群直接返回 None，不改写。
+    """
+    name = (name or "").strip()
+    if not name:
+        return None
+    try:
+        rows = db.search_contact(name) or []
+    except Exception:
+        rows = []
+    for row in rows:
+        username = str(row.get("username") or "")
+        if username.endswith("@chatroom") and str(row.get("nick_name") or "").strip() == name:
+            return None
+    for token in sorted(_group_alias_tokens(name), key=len, reverse=True):
+        try:
+            rows = db.search_contact(token) or []
+        except Exception:
+            continue
+        candidates = []
+        for row in rows:
+            username = str(row.get("username") or "")
+            nick = str(row.get("nick_name") or "").strip()
+            if username.endswith("@chatroom") and nick and token in _alias_norm(nick):
+                if nick not in candidates:
+                    candidates.append(nick)
+        if len(candidates) == 1:
+            return candidates[0]
+    return None
+
+
 def _forward_search_hints(db, targets):
     """备注名在转发选择框里可能搜不到，用联系人昵称做二次搜索提示。
 
@@ -1397,11 +1473,40 @@ def cmd_forward_send(args):
                   "sent": [], "failed": [], "skipped": []})
             return
         hints = _forward_search_hints(db, targets)
-        r = ops.forward(targets, chat=source, match=wx._match_key(text),
-                        chunk=chunk, verify=verify, dry_run=dry_run, hints=hints)
-        sent = list(r.get("sent") or [])
-        failed = list(r.get("failed") or [])
-        skipped = list(r.get("skipped") or [])
+        resolved = {}
+        actual_targets = []
+        for name in targets:
+            actual = _resolve_group_alias(db, name) or name
+            resolved[name] = actual
+            if actual not in actual_targets:
+                actual_targets.append(actual)
+        actual_hints = {actual: hints[orig]
+                        for orig, actual in resolved.items()
+                        if actual == orig and orig in hints}
+        aliased = {orig: actual for orig, actual in resolved.items() if orig != actual}
+        if aliased:
+            log("群名归一: %s" % "；".join("%s -> %s" % (orig, actual)
+                                          for orig, actual in aliased.items()))
+
+        def expand(names_actual):
+            result = []
+            for actual in names_actual or []:
+                originals = [orig for orig, value in resolved.items() if value == actual]
+                result.extend(originals or [actual])
+            return result
+
+        r = ops.forward(actual_targets, chat=source, match=wx._match_key(text),
+                        chunk=chunk, verify=verify, dry_run=dry_run, hints=actual_hints)
+        sent = expand(r.get("sent"))
+        failed = expand(r.get("failed"))
+        skipped = []
+        for item in (r.get("skipped") or []):
+            if not isinstance(item, dict):
+                skipped.append(item)
+                continue
+            actual = str(item.get("name") or "")
+            for original in [o for o, a in resolved.items() if a == actual] or [actual]:
+                skipped.append({"name": original, "reason": item.get("reason")})
         reason = str(r.get("reason") or "")
         low = reason.lower()
         if not sent and skipped and not failed:

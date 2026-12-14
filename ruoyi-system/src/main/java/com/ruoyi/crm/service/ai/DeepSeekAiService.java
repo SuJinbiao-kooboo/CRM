@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
@@ -71,6 +72,20 @@ public class DeepSeekAiService {
 
     /** 长文本分段后单段至少保留的字符数，避免系统参数误配导致切得过碎。 */
     private static final int ENTRY_CHUNK_MIN_CHARS = 800;
+
+    /** 附件行带“列名=值”标记（Excel提取器输出），每行自带列语义，可安全按行分段。 */
+    private static final Pattern ATTACHMENT_LABELED_ROW = Pattern.compile(
+            "(?i)(part\\s*(number|no\\.?)|p/?n|model|料号|型号)\\s*=");
+
+    /** 附件分段预算：单段约60行，避免上百行库存清单一次请求输出过长导致超时或JSON截断。 */
+    private static final int ATTACHMENT_CHUNK_CHARS = 6000;
+    private static final int ATTACHMENT_CHUNK_LINES = 60;
+
+    /** 附件分段后每段都要重申的关键约束，避免后续分片丢失“无价格也录入”的上下文。 */
+    private static final String ATTACHMENT_CHUNK_PREFIX =
+            "【附件分片 %d/%d：每行格式为“列名=值”，按列名定位料号（Part Number/PN/型号/料号），"
+                    + "料号不在第一列也必须提取；price 缺失填 null，不得因无价格丢弃；"
+                    + "No stock/纯询价说明不要生成物料行】\n";
 
     /** 长文本分段后单段超时：每段30行左右，最多3分钟，避免一段长时间卡住整个录入。 */
     private static final int ENTRY_CHUNK_TIMEOUT_MS = 3 * 60 * 1000;
@@ -140,13 +155,25 @@ public class DeepSeekAiService {
         // 如仍有特殊格式担心被切分，可将 sys.ai.entry.chunk.enabled 设为0彻底关闭分段。
         boolean chunkEnabled = configInt("sys.ai.entry.chunk.enabled", 1) != 0;
         boolean rowOriented = chunkEnabled && AiTextChunker.looksLikeRowOrientedQuote(content);
-        List<String> chunks = (attachment || !rowOriented)
-                ? Collections.singletonList(content)
-                : AiTextChunker.split(content, chunkChars, chunkLines);
+        // 附件里的库存/报价表由提取器逐行输出“列名=值”，每行自带列语义，可按行分段，
+        // 避免上百行清单一次性请求时输出超长被截断；无列名的附件仍整段交给模型。
+        boolean labeledAttachment = attachment && ATTACHMENT_LABELED_ROW.matcher(content).find();
+        boolean attachmentSegmented = chunkEnabled && labeledAttachment
+                && content.length() > ATTACHMENT_CHUNK_CHARS;
+        List<String> chunks;
+        if (attachmentSegmented) {
+            chunks = AiTextChunker.split(content, ATTACHMENT_CHUNK_CHARS, ATTACHMENT_CHUNK_LINES);
+        } else if (attachment || !rowOriented) {
+            chunks = Collections.singletonList(content);
+        } else {
+            chunks = AiTextChunker.split(content, chunkChars, chunkLines);
+        }
         if (chunks.isEmpty()) {
             chunks = Collections.singletonList(content);
         }
-        if (!attachment && !rowOriented && content.length() > chunkChars) {
+        if (attachmentSegmented) {
+            log.info("Excel附件按行分段解析: chars={} chunks={}", content.length(), chunks.size());
+        } else if (!attachment && !rowOriented && content.length() > chunkChars) {
             log.info("Offer长文本疑似表格/列式结构，保持整段解析不分段: chars={}", content.length());
         }
         boolean segmented = chunks.size() > 1;
@@ -164,6 +191,9 @@ public class DeepSeekAiService {
         String firstAiContent = null;
         for (int i = 0; i < chunks.size(); i++) {
             String chunk = chunks.get(i);
+            if (attachmentSegmented) {
+                chunk = String.format(ATTACHMENT_CHUNK_PREFIX, i + 1, chunks.size()) + chunk;
+            }
             Map<String, Object> payload = buildPayload(systemPrompt, segmented ? null : history, chunk);
             // 整段最多10分钟；行式清单分段后每段最多3分钟。任一段失败都会整体失败，不会先写入部分数据。
             int timeoutMs = segmented

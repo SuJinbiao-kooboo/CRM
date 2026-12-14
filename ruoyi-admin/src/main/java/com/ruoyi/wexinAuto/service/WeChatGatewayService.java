@@ -124,7 +124,11 @@ public class WeChatGatewayService {
             "(?i)(unit\\s*price|price|usd|报价|价格|单价|库存|stock|qty|数量|交期)");
     private static final Pattern ATTACHMENT_PART_SIGNAL = Pattern.compile(
             "(?i)(p/?n|part\\s*no|model|料号|型号)");
-    private static final int ATTACHMENT_TEXT_MAX = 6000;
+    private static final Pattern ATTACHMENT_PRICE_HEADER = Pattern.compile(
+            "(?i)(unit\\s*price|\\bprice\\b|价格|单价|\\busd\\b|\\$)");
+    private static final String NO_PRICE_STOCK_MARK = "【无价格库存清单】";
+    /** 与 Excel 提取器上限保持一致，避免上百行库存清单元数据被截断后丢料号。 */
+    private static final int ATTACHMENT_TEXT_MAX = 40000;
 
     private final WeChatGatewayProperties props;
     private final WeChatMessageHandler handler;
@@ -555,7 +559,7 @@ public class WeChatGatewayService {
                 message.setAttachmentError("附件内容未发现料号、价格或库存等报价特征");
                 return;
             }
-            message.setAttachmentText(WeChatTextUtils.clip(text, ATTACHMENT_TEXT_MAX));
+            message.setAttachmentText(WeChatTextUtils.clipLines(text, ATTACHMENT_TEXT_MAX));
         } catch (Exception e) {
             String reason = safeMessage(e);
             message.setAttachmentError(reason);
@@ -1551,9 +1555,16 @@ public class WeChatGatewayService {
     /** 文件卡片不把原始 XML 交给录入模型；Excel报价附件使用提取后的有限文本。 */
     private String entryDisplayContent(WeChatMessage message) {
         if (hasUsableAttachment(message)) {
+            boolean noPriceStockList = !ATTACHMENT_PRICE_HEADER.matcher(
+                    StringUtils.defaultString(message.getAttachmentText())).find();
+            String constraint = noPriceStockList
+                    ? NO_PRICE_STOCK_MARK + "【Excel录入约束：按表头定位列（Part Number/PN/型号/料号，可能不在第一列）；"
+                    + "提取所有有明确料号的行，price缺失填null，不得因无价格丢弃；"
+                    + "No stock/纯询价说明不要生成物料行】\n"
+                    : "【Excel录入约束：只提取有明确料号且价格为正数的报价行；"
+                    + "无价格、No stock、询价/缺货说明不要生成物料行】\n";
             return "【附件: " + StringUtils.defaultIfBlank(message.getAttachmentName(), "Excel/CSV")
-                    + "】\n【Excel录入约束：只提取有明确料号且价格为正数的报价行；"
-                    + "无价格、No stock、询价/缺货说明不要生成物料行】\n"
+                    + "】\n" + constraint
                     + message.getAttachmentText();
         }
         String content = StringUtils.trimToEmpty(message == null ? null : message.getContent());
@@ -2048,7 +2059,13 @@ public class WeChatGatewayService {
                 ids.add(String.valueOf(offer.getId()));
             }
         }
-        return String.join(",", ids);
+        String joined = String.join(",", ids);
+        // entry_offer_ids 为 varchar(1000)，大批量库存清单可能超长；只截到完整ID，避免整条录入回写失败
+        if (joined.length() <= 1000) {
+            return joined;
+        }
+        int cut = joined.lastIndexOf(',', 1000);
+        return cut > 0 ? joined.substring(0, cut) : joined.substring(0, 1000);
     }
 
     /** 我方 OFFER 只在分类已关联外部客户 INQ 时自动归档，避免凭空消耗一次 AI 录入。 */

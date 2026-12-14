@@ -571,8 +571,10 @@ public class CrmOfferServiceImpl implements ICrmOfferService {
         ensureUsageSegments(items);
         // 微信Excel报价附件包含表头/空白行，模型可能把无价格行也解析出来；Offer必须有正数价格，
         // 这里与缺货响应一样过滤掉，避免生成无法使用的报价记录。普通粘贴录入保持原逻辑。
+        boolean noPriceStockList = content.contains("【无价格库存清单】");
         boolean filterNoStockRows = "Offer".equals(inqOfferType)
-                && (OfferNoStockUtils.mentionsNoStock(content) || content.contains("【附件:"));
+                && (OfferNoStockUtils.mentionsNoStock(content) || content.contains("【附件:"))
+                && !noPriceStockList;
 
         Date now = new Date();
         // 来源表名：AI+时间+供应商名+操作人，便于追溯录入批次
@@ -596,17 +598,22 @@ public class CrmOfferServiceImpl implements ICrmOfferService {
             sawPartNumber = true;
             Double cost = itemCost;
             CrmOffer offer = new CrmOffer();
-            offer.setProductCode(partNumber);
-            offer.setProductBrand(str(item.get("brand")));
-            offer.setProductDetailCode(str(item.get("model")));
+            offer.setProductCode(compact(partNumber, 128));
+            offer.setProductBrand(compact(str(item.get("brand")), 64));
+            offer.setProductDetailCode(compact(str(item.get("model")), 100));
             String aiDetail = str(item.get("productDetail"));
             // 详情优先取AI补充的汇总详情，为空时回退原文规格细节
-            offer.setProductDetail(aiDetail.isEmpty() ? str(item.get("spec")) : aiDetail);
-            offer.setSpec(str(item.get("spec")));
-            offer.setDc(str(item.get("dc")));
-            offer.setCoo(str(item.get("coo")));
-            offer.setDeliveryTime(str(item.get("deliveryTime")));
-            offer.setProductType(str(item.get("productType")));
+            offer.setProductDetail(compact(aiDetail.isEmpty() ? str(item.get("spec")) : aiDetail, 512));
+            offer.setSpec(compact(str(item.get("spec")), 512));
+            String dcText = str(item.get("dc"));
+            String cooText = str(item.get("coo"));
+            offer.setDc(compact(dcText, 32));
+            offer.setCoo(compact(cooText, 64));
+            // DC/COO 原文常带批次与 PN 备注，超出列宽的部分完整保留到备注，避免截断丢信息
+            String longDcNote = dcText.length() > 32 || cooText.length() > 64
+                    ? ("DC/COO: " + (dcText + " " + cooText).trim()) : "";
+            offer.setDeliveryTime(compact(str(item.get("deliveryTime")), 64));
+            offer.setProductType(compact(str(item.get("productType")), 100));
             Object qty = item.get("quantity");
             offer.setQuantity(qty instanceof Number ? ((Number) qty).intValue() : null);
             String currency = normalizeCurrency(str(item.get("currency")));
@@ -625,11 +632,11 @@ public class CrmOfferServiceImpl implements ICrmOfferService {
                             : ceilTo5(cost * (1d + ratio / 100d)));
                 }
             }
-            offer.setPriceUnit(currency);
+            offer.setPriceUnit(compact(currency, 32));
             offer.setStockDate(now);
-            offer.setSheetName(sheetName);
-            offer.setSupplierCode(supplierCode);
-            offer.setSupplierName(supplierName);
+            offer.setSheetName(compact(sheetName, 512));
+            offer.setSupplierCode(compact(supplierCode, 128));
+            offer.setSupplierName(compact(supplierName, 128));
             offer.setInqOfferType(inqOfferType);
             offer.setPnNormalized(PnUtils.normalize(offer.getProductCode()));
             String usageSegment = DeepSeekAiService.normalizeUsageSegment(str(item.get("usageSegment")));
@@ -637,7 +644,7 @@ public class CrmOfferServiceImpl implements ICrmOfferService {
                 usageSegment = DeepSeekAiService.normalizeUsageSegment(
                         offerMapper.selectUsageSegmentByPn(offer.getPnNormalized()));
             }
-            offer.setUsageSegment(usageSegment);
+            offer.setUsageSegment(compact(usageSegment, 16));
             offer.setStatus(1);
             offer.setCreateBy(userName);
             offer.setUpdateBy(userName);
@@ -650,6 +657,12 @@ public class CrmOfferServiceImpl implements ICrmOfferService {
             String mergedRemark = itemRemark;
             if (sourceRemark != null && !sourceRemark.trim().isEmpty()) {
                 mergedRemark = mergedRemark.isEmpty() ? sourceRemark.trim() : (mergedRemark + " " + sourceRemark.trim());
+            }
+            if (noPriceStockList && itemCost == null) {
+                mergedRemark = mergedRemark.isEmpty() ? "无价格库存清单" : mergedRemark + " 无价格库存清单";
+            }
+            if (!longDcNote.isEmpty()) {
+                mergedRemark = mergedRemark.isEmpty() ? longDcNote : mergedRemark + " " + longDcNote;
             }
             if (!mergedRemark.isEmpty()) {
                 offer.setRemark(mergedRemark.length() > 500 ? mergedRemark.substring(0, 500) : mergedRemark);
@@ -1065,6 +1078,13 @@ public class CrmOfferServiceImpl implements ICrmOfferService {
     private String str(Object v) {
         return v == null ? "" : String.valueOf(v).trim();
     }
+
+    /** 压缩空白并按数据库列宽截断，避免AI长文本导致整条录入失败。 */
+    private String compact(String value, int maxLength) {
+        String text = str(value).replaceAll("\\s+", " ").trim();
+        return text.length() <= maxLength ? text : text.substring(0, maxLength);
+    }
+
     /** 品牌分组值：为空返回空串（无品牌归为最后一组且不输出标题） */
     private String brandOf(CrmOffer o) {
         return str(o.getProductBrand());

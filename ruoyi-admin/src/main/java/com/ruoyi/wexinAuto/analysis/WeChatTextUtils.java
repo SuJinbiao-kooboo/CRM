@@ -24,6 +24,22 @@ public final class WeChatTextUtils {
         return value.length() <= max ? value : value.substring(0, max) + "…";
     }
 
+    /**
+     * 保留换行的截断：Excel/CSV 提取结果一行一条记录，行结构是列对齐的依据，
+     * 不能像 clip 那样把换行压成空格。超长时尽量截在完整行末尾。
+     */
+    public static String clipLines(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        String value = text.replace("\r\n", "\n").replace('\r', '\n').trim();
+        if (value.length() <= max) {
+            return value;
+        }
+        int cut = value.lastIndexOf('\n', max);
+        return (cut > 0 ? value.substring(0, cut) : value.substring(0, max)) + "\n…";
+    }
+
     /** 消息时间是否在最近 N 分钟内；无法解析时返回 false，历史异常数据不触发预警。 */
     public static boolean isRecent(String createTime, int minutes) {
         if (minutes <= 0) {

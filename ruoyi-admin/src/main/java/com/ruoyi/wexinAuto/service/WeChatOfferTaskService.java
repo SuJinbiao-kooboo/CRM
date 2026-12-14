@@ -2237,6 +2237,7 @@ public class WeChatOfferTaskService {
             for (WeChatOfferTask task : group.tasks) {
                 String line = StringUtils.defaultIfBlank(task.getSendContent(), task.getPnOriginal());
                 if (StringUtils.isNotBlank(line)) {
+                    line = OfferTextFormatter.stripSendHeader(line);
                     plainLines.add(line);
                     if (OfferNoStockUtils.isNoStockResponse(line)) {
                         noStockLines.add(line);

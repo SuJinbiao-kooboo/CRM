@@ -46,8 +46,11 @@ public final class OfferTextFormatter {
     }
 
     public static String withOfferHeader(String data, Date date) {
-        return "M&E " + new SimpleDateFormat("yyyy-MM-dd").format(date) + " Offer：\n"
-                + (data == null ? "" : data);
+        String body = data == null ? "" : data;
+        if (hasSendHeader(body)) {
+            return body;
+        }
+        return "M&E " + new SimpleDateFormat("yyyy-MM-dd").format(date) + " Offer：\n" + body;
     }
 
     public static String withInqHeader(String data) {
@@ -55,8 +58,41 @@ public final class OfferTextFormatter {
     }
 
     public static String withInqHeader(String data, Date date) {
-        return "M&E " + new SimpleDateFormat("yyyy-MM-dd").format(date) + " INQ：\n"
-                + (data == null ? "" : data);
+        String body = data == null ? "" : data;
+        if (hasSendHeader(body)) {
+            return body;
+        }
+        return "M&E " + new SimpleDateFormat("yyyy-MM-dd").format(date) + " INQ：\n" + body;
+    }
+
+    private static boolean hasSendHeader(String text) {
+        return text.matches("(?s)^M&E\\s+\\d{4}-\\d{2}-\\d{2}\\s+(Offer|INQ)：.*");
+    }
+
+    /** 去掉文本开头已有的 M&E 日期头和数据表头，避免合并发送时重复。 */
+    public static String stripSendHeader(String text) {
+        if (text == null) {
+            return "";
+        }
+        String[] lines = text.split("\\R", -1);
+        int start = 0;
+        if (lines.length > 0 && lines[0].matches("^M&E\\s+\\d{4}-\\d{2}-\\d{2}\\s+(Offer|INQ)：\\s*$")) {
+            start = 1;
+        }
+        if (start < lines.length && lines[start].trim().startsWith("Part No.")) {
+            start++;
+        }
+        if (start == 0) {
+            return text;
+        }
+        StringBuilder body = new StringBuilder();
+        for (int i = start; i < lines.length; i++) {
+            if (body.length() > 0) {
+                body.append('\n');
+            }
+            body.append(lines[i]);
+        }
+        return body.toString();
     }
 
     public static String formatData(List<OfferTextLine> source, boolean includePrice, List<String> extraFields) {

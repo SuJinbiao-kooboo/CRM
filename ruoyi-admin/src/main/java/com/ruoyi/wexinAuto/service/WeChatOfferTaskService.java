@@ -2391,10 +2391,30 @@ public class WeChatOfferTaskService {
             }
             groupTasks.put(task.getId(), task);
             String text = "";
-            for (SendGroup group : buildGroups(new ArrayList<>(groupTasks.values()))) {
-                if (StringUtils.equals(group.target.getName(), target.getName())) {
-                    text = group.text;
-                    break;
+            if (DELIVERY_FORWARD.equals(deliveryModeOf(task)))
+            {
+                LinkedHashSet<String> contents = new LinkedHashSet<>();
+                for (WeChatOfferTask grouped : groupTasks.values())
+                {
+                    if (!DELIVERY_FORWARD.equals(deliveryModeOf(grouped)))
+                    {
+                        continue;
+                    }
+                    String content = StringUtils.defaultIfBlank(grouped.getSendContent(), grouped.getOriMsg());
+                    if (StringUtils.isNotBlank(content))
+                    {
+                        contents.add(content.trim());
+                    }
+                }
+                text = String.join("\n", contents);
+            }
+            else
+            {
+                for (SendGroup group : buildGroups(new ArrayList<>(groupTasks.values()))) {
+                    if (StringUtils.equals(group.target.getName(), target.getName())) {
+                        text = group.text;
+                        break;
+                    }
                 }
             }
             previews.add(new WeChatTaskPreview(target.getName(), target.getPartyName(), text));

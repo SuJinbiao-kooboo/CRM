@@ -6,10 +6,15 @@ import org.quartz.JobDataMap;
 import org.quartz.JobKey;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.event.ContextRefreshedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.ruoyi.common.constant.ScheduleConstants;
+import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.common.exception.job.TaskException;
 import com.ruoyi.quartz.domain.SysJob;
 import com.ruoyi.quartz.mapper.SysJobMapper;
@@ -25,6 +30,8 @@ import com.ruoyi.quartz.util.ScheduleUtils;
 @Service
 public class SysJobServiceImpl implements ISysJobService
 {
+    private static final Logger log = LoggerFactory.getLogger(SysJobServiceImpl.class);
+
     @Autowired
     private Scheduler scheduler;
 
@@ -42,6 +49,25 @@ public class SysJobServiceImpl implements ISysJobService
         for (SysJob job : jobList)
         {
             ScheduleUtils.createScheduleJob(scheduler, job);
+        }
+    }
+
+    /**
+     * 容器刷新完成后检查调度器状态，standby 时明确告警，避免定时任务静默不执行
+     */
+    @EventListener(ContextRefreshedEvent.class)
+    public void checkSchedulerStarted()
+    {
+        try
+        {
+            if (!scheduler.isStarted())
+            {
+                log.error("Quartz 调度器当前处于 standby 模式，所有定时任务都不会执行；请检查启动参数是否包含 --spring.quartz.auto-startup=false");
+            }
+        }
+        catch (SchedulerException e)
+        {
+            log.error("检查 Quartz 调度器状态失败", e);
         }
     }
 
@@ -176,6 +202,10 @@ public class SysJobServiceImpl implements ISysJobService
     @Transactional(rollbackFor = Exception.class)
     public boolean run(SysJob job) throws SchedulerException
     {
+        if (!scheduler.isStarted())
+        {
+            throw new ServiceException("Quartz 调度器未启动（standby 模式），任务没有执行；请检查后端启动参数是否带有 --spring.quartz.auto-startup=false");
+        }
         boolean result = false;
         Long jobId = job.getJobId();
         String jobGroup = job.getJobGroup();

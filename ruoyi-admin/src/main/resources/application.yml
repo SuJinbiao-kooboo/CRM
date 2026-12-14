@@ -53,6 +53,9 @@ spring:
     basename: i18n/messages
   profiles:
     active: druid
+  # Quartz 定时任务调度器：必须自动启动，否则所有定时任务会静默不执行
+  quartz:
+    auto-startup: true
   # 文件上传
   servlet:
     multipart:

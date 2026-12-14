@@ -25,6 +25,14 @@ export function getJobLocalIp() {
   })
 }
 
+// 将指定任务的 IP 白名单设置为当前服务主机 IPv4
+export function setJobLocalIp(jobId) {
+  return request({
+    url: '/monitor/job/localIp/' + jobId,
+    method: 'put'
+  })
+}
+
 // 新增定时任务调度
 export function addJob(data) {
   return request({

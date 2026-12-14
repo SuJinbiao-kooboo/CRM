@@ -63,6 +63,30 @@ public class SysJobController extends BaseController
     }
 
     /**
+     * 将指定任务的 IP 白名单设置为当前服务主机的全部非回环 IPv4。
+     */
+    @PreAuthorize("@ss.hasPermi('monitor:job:edit')")
+    @Log(title = "定时任务", businessType = BusinessType.UPDATE)
+    @PutMapping("/localIp/{jobId}")
+    public AjaxResult setLocalIp(@PathVariable("jobId") Long jobId) throws SchedulerException, TaskException
+    {
+        SysJob job = jobService.selectJobById(jobId);
+        if (job == null)
+        {
+            return error("任务不存在");
+        }
+        List<String> localIps = JobIpWhitelist.localIpv4Addresses();
+        if (localIps.isEmpty())
+        {
+            return error("未读取到当前服务主机的 IPv4");
+        }
+        job.setAllowedIps(String.join(",", localIps));
+        job.setUpdateBy(getUsername());
+        jobService.updateJob(job);
+        return success(localIps);
+    }
+
+    /**
      * 导出定时任务列表
      */
     @PreAuthorize("@ss.hasPermi('monitor:job:export')")

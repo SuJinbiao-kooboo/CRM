@@ -154,6 +154,14 @@
           <el-button
             size="mini"
             type="text"
+            icon="el-icon-position"
+            :loading="settingLocalIpJobId === scope.row.jobId"
+            @click="handleSetLocalIp(scope.row)"
+            v-hasPermi="['monitor:job:edit']"
+          >设为本机IP</el-button>
+          <el-button
+            size="mini"
+            type="text"
             icon="el-icon-delete"
             @click="handleDelete(scope.row)"
             v-hasPermi="['monitor:job:remove']"
@@ -290,6 +298,7 @@
         <h4>IP 白名单</h4>
         <div>每条任务独立配置，只有运行后端的服务主机任一 IPv4 命中该任务的白名单时才执行。为空表示该任务不限制 IP；多个 IPv4 用英文逗号分隔。</div>
         <div>“复制本机IP”会读取服务主机当前的非回环 IPv4 并复制到剪贴板，可直接粘贴到对应任务的白名单。它不会读取浏览器所在电脑的网卡信息。</div>
+        <div>“设为本机IP”会把对应任务的白名单直接改写为服务主机当前的全部非回环 IPv4，无需手动粘贴。</div>
         <div>“执行一次”同样执行白名单校验；未命中时会跳过，且不会写入一条新的调度日志。</div>
         <h4>调度日志</h4>
         <div>调度日志仅保留最近 3 天，由系统任务“调度日志清理（保留3天）”每天 00:10 自动删除旧日志。也可以进入“调度日志”页面按任务查询。</div>
@@ -359,7 +368,7 @@
 </template>
 
 <script>
-import { listJob, getJob, getJobLocalIp, delJob, addJob, updateJob, runJob, changeJobStatus } from "@/api/monitor/job"
+import { listJob, getJob, getJobLocalIp, setJobLocalIp, delJob, addJob, updateJob, runJob, changeJobStatus } from "@/api/monitor/job"
 import Crontab from '@/components/Crontab'
 
 export default {
@@ -394,6 +403,8 @@ export default {
       openHelp: false,
       // 本机IP读取中
       localIpLoading: false,
+      // 正在设置本机IP的任务
+      settingLocalIpJobId: null,
       // 传入的表达式
       expression: "",
       // 查询参数
@@ -456,6 +467,20 @@ export default {
         })
       }).finally(() => {
         this.localIpLoading = false
+      })
+    },
+    /** 将当前任务的白名单设置为本机 IPv4 */
+    handleSetLocalIp(row) {
+      if (this.settingLocalIpJobId) {
+        return
+      }
+      this.settingLocalIpJobId = row.jobId
+      setJobLocalIp(row.jobId).then(response => {
+        const ips = Array.isArray(response.data) ? response.data : []
+        row.allowedIps = ips.join(',')
+        this.$modal.msgSuccess("已设置“" + row.jobName + "”的IP白名单为本机IP：" + row.allowedIps)
+      }).catch(() => {}).finally(() => {
+        this.settingLocalIpJobId = null
       })
     },
     copyText(text) {

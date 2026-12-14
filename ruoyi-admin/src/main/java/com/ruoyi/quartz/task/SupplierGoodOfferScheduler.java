@@ -71,7 +71,7 @@ public class SupplierGoodOfferScheduler {
         }
         List<CrmSupplier> suppliers = supplierMapper.selectGoodOfferSuppliers();
         if (suppliers == null || suppliers.isEmpty()) {
-            log.info("好价Offer供应商推送：没有含“买”方向、配置采购群且合作等级S/A/B的启用供应商");
+            log.info("好价Offer供应商推送：没有含“买”方向且配置采购群的启用供应商");
             return;
         }
 

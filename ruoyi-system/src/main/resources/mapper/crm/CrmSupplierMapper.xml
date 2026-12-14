@@ -409,11 +409,6 @@
           and cooperation_direction like '%买%'
           and purchase_group is not null
           and trim(purchase_group) &lt;&gt; ''
-          and (
-            find_in_set('S', upper(cooperation_level)) &gt; 0
-            or find_in_set('A', upper(cooperation_level)) &gt; 0
-            or find_in_set('B', upper(cooperation_level)) &gt; 0
-          )
         order by id asc
     </select>
 

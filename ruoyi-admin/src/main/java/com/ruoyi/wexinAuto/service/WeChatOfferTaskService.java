@@ -801,7 +801,19 @@ public class WeChatOfferTaskService {
                 continue;
             }
             if (externalInquiry) {
-                if (isCooperationAtLeastB(party.getSupplier())) {
+                // 所有等级客户询价都先查系统近期可报价的 Offer：命中直接回复系统报价；
+                // 未命中时仅 S/A/B 生成供应商询价任务，其他等级直接回复 No stock。
+                CrmOffer replyOffer = findSystemReplyOffer(offer);
+                if (replyOffer != null) {
+                    int taskResult = createCustomerReplyTask(message, party.getSupplier(), offer, replyOffer,
+                            autoApproveBySupplierCode, autoApproveTaskIds);
+                    if (taskResult == TASK_INSERTED) {
+                        result.created++;
+                    }
+                    if (taskResult > 0) {
+                        result.handled++;
+                    }
+                } else if (isCooperationAtLeastB(party.getSupplier())) {
                     Set<String> directions = partyService.directionTokens(offer.getProductType(), offer.getProductBrand());
                     if (directions.isEmpty()) {
                         addReason(manualReasons, "UNKNOWN_PRODUCT_TYPE");
@@ -823,16 +835,8 @@ public class WeChatOfferTaskService {
                     }
                     group.offers.add(offer);
                 } else {
-                    CrmOffer replyOffer = findSystemReplyOffer(offer);
-                    List<WeChatTaskTarget> targets = Collections.singletonList(new WeChatTaskTarget(
-                            message.getName(), party.getSupplier().getSupplierCode(), party.getSupplier().getSupplierName()));
-                    String sendContent = replyOffer == null ? noStockLine(offer) : systemReplyLine(offer, replyOffer);
-                    String remark = replyOffer == null ? "客户回复No stock" : "客户回复系统报价";
-                    int taskResult = createTask(message, offer, TASK_CUSTOMER_REPLY, targets,
-                            offerSnapshot(message, offer), remark, sendContent,
-                            replyOffer == null ? null : replyOffer.getPriceOffer(),
-                            systemReplySnapshot(offer, replyOffer), autoApproveBySupplierCode,
-                            autoApproveTaskIds);
+                    int taskResult = createCustomerReplyTask(message, party.getSupplier(), offer, null,
+                            autoApproveBySupplierCode, autoApproveTaskIds);
                     if (taskResult == TASK_INSERTED) {
                         result.created++;
                     }
@@ -1347,7 +1351,7 @@ public class WeChatOfferTaskService {
         return result;
     }
 
-    /** 合作等级包含 S/A/B 时按高等级客户处理；为空或 C/D/E 时直接使用系统Offer回复。 */
+    /** 合作等级包含 S/A/B 时，系统无近期可报价内容则生成供应商询价；为空或 C/D/E 只回复 No stock。 */
     private boolean isCooperationAtLeastB(CrmSupplier supplier) {
         if (supplier == null || StringUtils.isBlank(supplier.getCooperationLevel())) {
             return false;
@@ -1421,6 +1425,22 @@ public class WeChatOfferTaskService {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** 客户询价回复：replyOffer 为空表示系统近窗口内无可报价内容，回复 No stock。 */
+    private int createCustomerReplyTask(WeChatMessage message, CrmSupplier customer, CrmOffer offer,
+                                        CrmOffer replyOffer,
+                                        Map<String, Boolean> autoApproveBySupplierCode,
+                                        List<Long> autoApproveTaskIds) throws Exception {
+        List<WeChatTaskTarget> targets = Collections.singletonList(new WeChatTaskTarget(
+                message.getName(), customer.getSupplierCode(), customer.getSupplierName()));
+        String sendContent = replyOffer == null ? noStockLine(offer) : systemReplyLine(offer, replyOffer);
+        String remark = replyOffer == null ? "客户回复No stock" : "客户回复系统报价";
+        return createTask(message, offer, TASK_CUSTOMER_REPLY, targets,
+                offerSnapshot(message, offer), remark, sendContent,
+                replyOffer == null ? null : replyOffer.getPriceOffer(),
+                systemReplySnapshot(offer, replyOffer), autoApproveBySupplierCode,
+                autoApproveTaskIds);
     }
 
     private boolean hasUsdOfferPrice(CrmOffer offer) {

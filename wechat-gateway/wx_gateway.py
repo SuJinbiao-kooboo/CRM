@@ -1462,7 +1462,8 @@ def cmd_forward_send(args):
               "sent": [], "failed": [], "skipped": []})
         return
 
-    time.sleep(1.0)
+    # 长正文在微信里气泡更高，渲染完成也要更久；等稳定后再右键，避免点到空白处。
+    time.sleep(2.5 if len(text) > 800 else 1.2)
     try:
         db = WeChatDB()
         wx = WeChat(gui=gui, db=db)
@@ -1472,6 +1473,32 @@ def cmd_forward_send(args):
                   "message": "UIA 驱动不可用，无法转发消息",
                   "sent": [], "failed": [], "skipped": []})
             return
+
+        def _install_safe_row_point(ops_obj):
+            """长消息行可能超出可视区，右键 y 坐标夹到消息列表可见范围内。"""
+            try:
+                uia = ops_obj.uia
+                original = uia._row_content_point
+
+                def _safe_row_point(row_rect):
+                    cx, cy = original(row_rect)
+                    try:
+                        lst = uia._message_list()
+                        if lst is not None:
+                            lr = lst.BoundingRectangle
+                            top = max(int(row_rect.top), int(lr.top) + 24)
+                            bottom = min(int(row_rect.bottom), int(lr.bottom) - 24)
+                            if bottom - top >= 20:
+                                cy = (top + bottom) // 2
+                    except Exception:
+                        pass
+                    return cx, cy
+
+                uia._row_content_point = _safe_row_point
+            except Exception as e:
+                log("安装长消息右键坐标保护失败(继续): %s" % e)
+
+        _install_safe_row_point(ops)
         hints = _forward_search_hints(db, targets)
         resolved = {}
         actual_targets = []
@@ -1495,8 +1522,22 @@ def cmd_forward_send(args):
                 result.extend(originals or [actual])
             return result
 
-        r = ops.forward(actual_targets, chat=source, match=wx._match_key(text),
-                        chunk=chunk, verify=verify, dry_run=dry_run, hints=actual_hints)
+        def forward_attempt(match_text):
+            return ops.forward(actual_targets, chat=source, match=match_text,
+                               chunk=chunk, verify=verify, dry_run=dry_run, hints=actual_hints)
+
+        r = forward_attempt(wx._match_key(text))
+        reason = str(r.get("reason") or "").lower()
+        if not r.get("ok") and (reason.startswith("no-forward-item") or reason.startswith("no-message")):
+            # 刚发到源会话的正文就是最新一条；按文字定位失败时退回“右键最新一条”，
+            # 避免长消息/同名头部导致右键落空。
+            log("按正文定位转发失败(%s)，改为右键最新消息重试" % r.get("reason"))
+            try:
+                ops.close_dialog()
+            except Exception:
+                pass
+            time.sleep(0.8)
+            r = forward_attempt(None)
         sent = expand(r.get("sent"))
         failed = expand(r.get("failed"))
         skipped = []

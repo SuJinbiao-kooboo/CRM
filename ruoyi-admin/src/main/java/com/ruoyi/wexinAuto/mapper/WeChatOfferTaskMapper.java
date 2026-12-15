@@ -46,5 +46,6 @@ public interface WeChatOfferTaskMapper {
     List<WeChatOfferTask> selectApprovedForTarget(@Param("taskType") String taskType,
                                                   @Param("sendType") String sendType,
                                                   @Param("targetName") String targetName,
+                                                  @Param("maxAgeMin") int maxAgeMin,
                                                   @Param("max") int max);
 }

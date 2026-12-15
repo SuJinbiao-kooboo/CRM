@@ -184,6 +184,8 @@
           AND task_type = #{taskType}
           AND send_type = #{sendType}
           AND JSON_CONTAINS(send_target, JSON_OBJECT('name', #{targetName}))
+          AND create_time &gt;= DATE_SUB(NOW(), INTERVAL #{maxAgeMin} MINUTE)
+          AND (last_error IS NULL OR last_error NOT LIKE 'GATEWAY_RESULT_UNKNOWN%')
         ORDER BY id ASC LIMIT #{max}
     </select>
 </mapper>

@@ -1760,7 +1760,8 @@ public class WeChatOfferTaskService {
         for (WeChatOfferTask task : candidates) {
             fillTargets(task);
             if (hasUnsentTarget(task)) {
-                if (DELIVERY_FORWARD.equals(deliveryModeOf(task))) {
+                // 只剩一个未发送目标时直接发送，省掉“文件传输助手 → 转发”两步，避免长消息右键转发失败。
+                if (DELIVERY_FORWARD.equals(deliveryModeOf(task)) && unsentTargetCount(task) > 1) {
                     forwardPending.add(task);
                 } else {
                     directPending.add(task);
@@ -2155,11 +2156,12 @@ public class WeChatOfferTaskService {
                 continue;
             }
             String text = StringUtils.defaultIfBlank(task.getSendContent(), task.getOriMsg()).trim();
-            String key = StringUtils.defaultString(task.getTaskType()) + "\u0000" + text;
+            // 同一任务类型、同一组发送目标的正文合并成一条消息，避免同一目标连续收到多个重复头部。
+            String key = StringUtils.defaultString(task.getTaskType()) + "\u0000"
+                    + (TASK_MANUAL_SEND.equals(task.getTaskType()) ? text : targetSignature(task.getTargets()));
             ForwardGroup group = groups.computeIfAbsent(key, ignored -> {
                 ForwardGroup value = new ForwardGroup();
                 value.taskType = task.getTaskType();
-                value.text = text;
                 return value;
             });
             group.tasks.add(task);
@@ -2184,10 +2186,21 @@ public class WeChatOfferTaskService {
         List<ForwardGroup> result = new ArrayList<>();
         for (ForwardGroup group : groups.values()) {
             if (!group.targets.isEmpty()) {
+                group.text = mergedTextForTasks(group.tasks);
                 result.add(group);
             }
         }
         return result;
+    }
+
+    /** 复用直发合并逻辑生成每个转发组的最终正文，确保表头只出现一次。 */
+    private String mergedTextForTasks(List<WeChatOfferTask> tasks) {
+        for (SendGroup group : buildGroups(new ArrayList<>(tasks))) {
+            if (StringUtils.isNotBlank(group.text)) {
+                return group.text;
+            }
+        }
+        return "";
     }
 
     private int applyForwardSuccess(ForwardGroup group, List<String> sent) {
@@ -2269,8 +2282,7 @@ public class WeChatOfferTaskService {
             }
         }
         for (SendGroup group : groups.values()) {
-            if (TASK_MANUAL_SEND.equals(group.taskType)
-                    || TASK_SUPPLIER_GOOD_OFFER.equals(group.taskType)) {
+            if (TASK_MANUAL_SEND.equals(group.taskType)) {
                 LinkedHashSet<String> contents = new LinkedHashSet<>();
                 group.tasks.sort(Comparator.comparing(WeChatOfferTask::getId));
                 for (WeChatOfferTask task : group.tasks) {
@@ -2280,6 +2292,11 @@ public class WeChatOfferTaskService {
                     }
                 }
                 group.text = String.join("\n", contents);
+                continue;
+            }
+            if (TASK_SUPPLIER_GOOD_OFFER.equals(group.taskType)
+                    || TASK_CUSTOMER_PUSH.equals(group.taskType)) {
+                group.text = mergeTableContents(group.tasks);
                 continue;
             }
             boolean inquiry = TASK_SUPPLIER_INQUIRY.equals(group.taskType);
@@ -2324,6 +2341,27 @@ public class WeChatOfferTaskService {
             }
         }
         return new ArrayList<>(groups.values());
+    }
+
+    /** 合并多条完整表格正文：去掉各自的 M&E 头和表头，按行去重后只重建一次头部。 */
+    private String mergeTableContents(List<WeChatOfferTask> tasks) {
+        LinkedHashSet<String> lines = new LinkedHashSet<>();
+        List<WeChatOfferTask> sorted = new ArrayList<>(tasks);
+        sorted.sort(Comparator.comparing(WeChatOfferTask::getId));
+        for (WeChatOfferTask task : sorted) {
+            String content = StringUtils.defaultIfBlank(task.getSendContent(), task.getOriMsg());
+            String body = OfferTextFormatter.stripSendHeader(content);
+            for (String line : body.split("\\R")) {
+                String value = line.trim();
+                if (!value.isEmpty()) {
+                    lines.add(value);
+                }
+            }
+        }
+        if (lines.isEmpty()) {
+            return "";
+        }
+        return OfferTextFormatter.withOfferHeader("Part No.\tQty\tPrice\n" + String.join("\n", lines));
     }
 
     private void applySuccess(SendGroup group) {
@@ -2421,28 +2459,34 @@ public class WeChatOfferTaskService {
     }
 
     private boolean hasUnsentTarget(WeChatOfferTask task) {
+        return unsentTargetCount(task) > 0;
+    }
+
+    private int unsentTargetCount(WeChatOfferTask task) {
         Set<String> success = new HashSet<>();
         for (WeChatTaskTarget target : task.getSuccessTargets()) {
             success.add(target.getName());
         }
+        int count = 0;
         for (WeChatTaskTarget target : task.getTargets()) {
             if (!success.contains(target.getName())) {
-                return true;
+                count++;
             }
         }
-        return false;
+        return count;
     }
 
     /** 按目标读取同组已审批任务，生成审批页最终文本预览；预览不落库。 */
     private void fillPreviews(WeChatOfferTask task) {
         List<WeChatTaskPreview> previews = new ArrayList<>();
+        int maxAgeMin = Math.max(1, config.integer("taskSendMaxAgeMin", 120));
         for (WeChatTaskTarget target : task.getTargets()) {
             if (target == null || StringUtils.isBlank(target.getName())) {
                 continue;
             }
             Map<Long, WeChatOfferTask> groupTasks = new LinkedHashMap<>();
             for (WeChatOfferTask approved : taskMapper.selectApprovedForTarget(task.getTaskType(),
-                    task.getSendType(), target.getName(), 200)) {
+                    task.getSendType(), target.getName(), maxAgeMin, 200)) {
                 fillTargets(approved);
                 groupTasks.put(approved.getId(), approved);
             }
@@ -2450,20 +2494,21 @@ public class WeChatOfferTaskService {
             String text = "";
             if (DELIVERY_FORWARD.equals(deliveryModeOf(task)))
             {
-                LinkedHashSet<String> contents = new LinkedHashSet<>();
+                List<WeChatOfferTask> forwardTasks = new ArrayList<>();
                 for (WeChatOfferTask grouped : groupTasks.values())
                 {
                     if (!DELIVERY_FORWARD.equals(deliveryModeOf(grouped)))
                     {
                         continue;
                     }
-                    String content = StringUtils.defaultIfBlank(grouped.getSendContent(), grouped.getOriMsg());
-                    if (StringUtils.isNotBlank(content))
-                    {
-                        contents.add(content.trim());
+                    forwardTasks.add(grouped);
+                }
+                for (SendGroup group : buildGroups(forwardTasks)) {
+                    if (group.target != null && StringUtils.equals(group.target.getName(), target.getName())) {
+                        text = group.text;
+                        break;
                     }
                 }
-                text = String.join("\n", contents);
             }
             else
             {

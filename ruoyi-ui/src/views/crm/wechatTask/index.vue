@@ -7,6 +7,11 @@
       <el-form-item label="聊天对象" prop="oriTarget">
         <el-input v-model="queryParams.oriTarget" placeholder="群名或好友名" clearable style="width:160px" @keyup.enter.native="handleQuery" />
       </el-form-item>
+      <el-form-item label="发送目标">
+        <el-select v-model="sendTargetSelection" multiple filterable clearable collapse-tags placeholder="销售群/采购群" style="width:230px">
+          <el-option v-for="item in sendTargetOptions" :key="item" :label="item" :value="item" />
+        </el-select>
+      </el-form-item>
       <el-form-item label="内容" prop="queryKeyword">
         <el-input v-model="queryParams.queryKeyword" placeholder="原文或发送内容" clearable style="width:170px" @keyup.enter.native="handleQuery" />
       </el-form-item>
@@ -416,7 +421,7 @@
 </template>
 
 <script>
-import { listWechatTasks, getWechatTask, getWechatTaskConfig, setWechatTaskGenerateConfig, setWechatTaskSendConfig, setAutoInquiryOfferApproveConfig, setGoodOfferApproveConfig, approveWechatTask, batchApproveWechatTasks, batchRemoveWechatTasks, generateWechatTasks, sendWechatTasks, confirmWechatTaskNotSent, listManualWechatTaskSuppliers, createManualWechatTask, createManualApprovedWechatTask } from '@/api/crm/wechatTask'
+import { listWechatTasks, listWechatTaskTargetOptions, getWechatTask, getWechatTaskConfig, setWechatTaskGenerateConfig, setWechatTaskSendConfig, setAutoInquiryOfferApproveConfig, setGoodOfferApproveConfig, approveWechatTask, batchApproveWechatTasks, batchRemoveWechatTasks, generateWechatTasks, sendWechatTasks, confirmWechatTaskNotSent, listManualWechatTaskSuppliers, createManualWechatTask, createManualApprovedWechatTask } from '@/api/crm/wechatTask'
 import { getDicts } from '@/api/system/dict/data'
 
 export default {
@@ -439,6 +444,8 @@ export default {
       showSearch: true,
       total: 0,
       taskList: [],
+      sendTargetOptions: [],
+      sendTargetSelection: [],
       selectedRows: [],
       dateRange: [],
       open: false,
@@ -514,6 +521,7 @@ export default {
       this.dateRange = this.last30Days()
     }
     this.loadManualTaskDicts()
+    this.loadSendTargetOptions()
     this.loadTaskSwitches()
     this.handleQuery()
   },
@@ -528,9 +536,15 @@ export default {
         this.dictCooperationDirection = res.data || []
       }).catch(() => {})
     },
+    loadSendTargetOptions() {
+      listWechatTaskTargetOptions().then(res => {
+        this.sendTargetOptions = res.data || []
+      }).catch(() => {})
+    },
     getList() {
       this.loading = true
       const query = Object.assign({}, this.queryParams)
+      query.sendTargets = this.sendTargetSelection.length ? this.sendTargetSelection.join('\n') : undefined
       if (!query.exceptionOnly) delete query.exceptionOnly
       if (this.dateRange && this.dateRange.length === 2) {
         query.beginTime = this.dateRange[0] + ' 00:00:00'
@@ -603,6 +617,7 @@ export default {
       this.resetForm('queryForm')
       this.dateRange = this.last30Days()
       this.queryParams.exceptionOnly = false
+      this.sendTargetSelection = []
       this.handleQuery()
     },
     handleSelectionChange(rows) {

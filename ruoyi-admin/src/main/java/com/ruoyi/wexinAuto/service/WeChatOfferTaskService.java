@@ -121,11 +121,47 @@ public class WeChatOfferTaskService {
     }
 
     public List<WeChatOfferTask> selectTaskList(WeChatOfferTask query) {
+        if (query != null) {
+            List<String> sendTargetNames = new ArrayList<>();
+            if (StringUtils.isNotBlank(query.getSendTargets())) {
+                for (String name : query.getSendTargets().split("\\r?\\n")) {
+                    String value = StringUtils.trimToEmpty(name);
+                    if (!value.isEmpty() && !sendTargetNames.contains(value)) {
+                        sendTargetNames.add(value);
+                    }
+                }
+            }
+            query.setSendTargetNames(sendTargetNames);
+        }
         List<WeChatOfferTask> rows = taskMapper.selectTaskList(query);
         for (WeChatOfferTask task : rows) {
             fillTargets(task);
         }
         return rows;
+    }
+
+    /** 任务列表“发送目标”筛选数据源：所有启用供应商的销售群+采购群去重排序。 */
+    public List<String> listSendTargetOptions() {
+        LinkedHashSet<String> names = new LinkedHashSet<>();
+        for (CrmSupplier supplier : supplierMapper.selectAllForWeChat()) {
+            if (supplier == null || supplier.getStatus() == null || supplier.getStatus() != 1) {
+                continue;
+            }
+            addGroupNames(names, supplier.getSalesGroup());
+            addGroupNames(names, supplier.getPurchaseGroup());
+        }
+        List<String> result = new ArrayList<>(names);
+        Collections.sort(result);
+        return result;
+    }
+
+    private void addGroupNames(Set<String> names, String raw) {
+        for (String group : partyService.groups(raw)) {
+            String value = StringUtils.trimToEmpty(group);
+            if (!value.isEmpty()) {
+                names.add(value);
+            }
+        }
     }
 
     public WeChatOfferTask selectTaskById(Long id) {

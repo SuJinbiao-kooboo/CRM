@@ -1,6 +1,7 @@
 package com.ruoyi.wexinAuto.model;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.ruoyi.common.core.domain.BaseEntity;
 import lombok.Data;
 
@@ -58,4 +59,10 @@ public class WeChatOfferTask extends BaseEntity {
     private List<WeChatTaskTarget> targets;
     private List<WeChatTaskTarget> successTargets;
     private List<WeChatTaskPreview> previews;
+
+    /** 发送目标聊天对象筛选：前端多选后按换行拼接。 */
+    private String sendTargets;
+    /** 拆分后的发送目标聊天对象名称，仅用于查询条件。 */
+    @JsonIgnore
+    private List<String> sendTargetNames;
 }

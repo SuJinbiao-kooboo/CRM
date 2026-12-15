@@ -45,6 +45,13 @@ public class CrmWeChatTaskController extends BaseController {
         return getDataTable(taskService.selectTaskList(query));
     }
 
+    /** 任务列表“发送目标”下拉数据：供应商销售群+采购群去重。 */
+    @PreAuthorize("@ss.hasPermi('wechat:task:list')")
+    @GetMapping("/target-options")
+    public AjaxResult targetOptions() {
+        return success(taskService.listSendTargetOptions());
+    }
+
     /** 任务列表页自动生成、自动发送开关状态。 */
     @PreAuthorize("@ss.hasPermi('wechat:task:list')")
     @GetMapping("/config")

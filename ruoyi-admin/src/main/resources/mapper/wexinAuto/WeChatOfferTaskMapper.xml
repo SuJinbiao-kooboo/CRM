@@ -63,6 +63,13 @@
             <if test="deliveryMode != null and deliveryMode != ''">AND delivery_mode = #{deliveryMode}</if>
             <if test="pnKeyword != null and pnKeyword != ''">AND pn_original LIKE CONCAT('%', #{pnKeyword}, '%')</if>
             <if test="oriTarget != null and oriTarget != ''">AND ori_target LIKE CONCAT('%', #{oriTarget}, '%')</if>
+            <if test="sendTargetNames != null and sendTargetNames.size() > 0">
+                AND (
+                <foreach collection="sendTargetNames" item="targetName" separator=" OR ">
+                    JSON_CONTAINS(send_target, JSON_OBJECT('name', #{targetName}))
+                </foreach>
+                )
+            </if>
             <if test="queryKeyword != null and queryKeyword != ''">
                 AND (pn_original LIKE CONCAT('%', #{queryKeyword}, '%')
                   OR ori_msg LIKE CONCAT('%', #{queryKeyword}, '%')

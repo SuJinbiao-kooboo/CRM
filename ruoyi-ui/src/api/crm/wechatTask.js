@@ -4,6 +4,11 @@ export function listWechatTasks(query) {
   return request({ url: '/crm/wechat-task/list', method: 'get', params: query })
 }
 
+/** 任务列表“发送目标”下拉：供应商销售群+采购群去重。 */
+export function listWechatTaskTargetOptions() {
+  return request({ url: '/crm/wechat-task/target-options', method: 'get' })
+}
+
 export function getWechatTask(id) {
   return request({ url: '/crm/wechat-task/' + id, method: 'get' })
 }

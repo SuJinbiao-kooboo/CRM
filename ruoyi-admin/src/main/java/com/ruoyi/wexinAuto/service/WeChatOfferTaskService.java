@@ -1,6 +1,7 @@
 package com.ruoyi.wexinAuto.service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.common.utils.sign.Md5Utils;
@@ -890,10 +891,11 @@ public class WeChatOfferTaskService {
                     addReason(manualReasons, "NO_PRICE");
                     continue;
                 }
-                MatchResult match = matchCustomers(message, party.getSupplier(), offer);
-                if (!match.targets.isEmpty()) {
-                    int taskResult = createTask(message, offer, TASK_CUSTOMER_REPLY, match.targets, match.json,
-                            "客户回复", autoApproveBySupplierCode, autoApproveTaskIds);
+                // 一条询价只回复它所在的那个聊天：同一客户可能有多个采购群，
+                // 把整个供应商的群都作为目标会把报价发给没询价的群。
+                for (CustomerReplyMatch match : matchCustomers(message, party.getSupplier(), offer)) {
+                    int taskResult = createMatchedCustomerReplyTask(message, match, offer,
+                            autoApproveBySupplierCode, autoApproveTaskIds);
                     if (taskResult == TASK_INSERTED) {
                         result.created++;
                     }
@@ -1197,8 +1199,10 @@ public class WeChatOfferTaskService {
         private String message;
     }
 
-    private static final class MatchResult {
-        private final List<WeChatTaskTarget> targets = new ArrayList<>();
+    /** 一条“客户询价 → 用供应商 Offer 回复”的匹配；回复只发回这条询价所在的聊天。 */
+    private static final class CustomerReplyMatch {
+        private WeChatMessage inquiryMessage;
+        private CrmSupplier customer;
         private String json;
     }
 
@@ -1331,8 +1335,15 @@ public class WeChatOfferTaskService {
         return task;
     }
 
-    private MatchResult matchCustomers(WeChatMessage source, CrmSupplier sourceSupplier, CrmOffer offer) {
-        MatchResult result = new MatchResult();
+    /**
+     * 找出匹配窗口内询价过该料号的客户，一条匹配对应一个聊天。
+     *
+     * <p>以前这里把客户档案下的所有采购群都加进发送目标，客户有多个采购群时
+     * 会把回复发到没询价的群。现在只保留询价消息实际所在的聊天，并把询价消息
+     * 作为任务来源，ori_target / ori_msg / source_* 都指向这条询价。</p>
+     */
+    private List<CustomerReplyMatch> matchCustomers(WeChatMessage source, CrmSupplier sourceSupplier, CrmOffer offer) {
+        List<CustomerReplyMatch> result = new ArrayList<>();
         String since = matchSince();
         List<CrmOffer> candidates = offerMapper.selectMatchingInq(PnUtils.normalize(offer.getProductCode()),
                 since, PnUtils.escapeLikePrefix(offer.getProductCode()));
@@ -1349,42 +1360,50 @@ public class WeChatOfferTaskService {
         for (WeChatMessage message : messageStore.queryByKeys(keys)) {
             messages.put(message.getUsername() + ":" + message.getLocalId(), message);
         }
-        List<Map<String, Object>> matched = new ArrayList<>();
-        Map<String, WeChatTaskTarget> targets = new LinkedHashMap<>();
+        Set<String> seenChats = new LinkedHashSet<>();
         for (CrmOffer candidate : candidates) {
             WeChatMessage inquiryMessage = messages.get(candidate.getWechatUsername() + ":" + candidate.getWechatLocalId());
             if (inquiryMessage == null || partyService.isSelf(inquiryMessage.getSender())
                     || StringUtils.equals(inquiryMessage.getName(), source.getName())) {
                 continue;
             }
-            PartyMatch customer = partyService.resolve(inquiryMessage.getName());
+            String chatName = StringUtils.trimToEmpty(inquiryMessage.getName());
+            if (chatName.isEmpty() || seenChats.contains(chatName)) {
+                continue;
+            }
+            PartyMatch customer = partyService.resolve(chatName);
             if (!customer.isOk() || customer.getSupplier().getId().equals(sourceSupplier.getId())) {
                 continue;
             }
-            for (WeChatTaskTarget target : targets(
-                    Collections.singletonList(customer.getSupplier()), "purchase", source.getName())) {
-                targets.putIfAbsent(target.getName(), target);
-            }
-            Map<String, Object> snapshot = new LinkedHashMap<>();
-            snapshot.put("offerId", candidate.getId());
-            snapshot.put("customerCode", customer.getSupplier().getSupplierCode());
-            snapshot.put("customerName", customer.getSupplier().getSupplierName());
-            snapshot.put("chatName", inquiryMessage.getName());
-            snapshot.put("sender", inquiryMessage.getSender());
-            snapshot.put("messageTime", inquiryMessage.getCreateTime());
-            snapshot.put("content", clip(inquiryMessage.getContent(), 800));
-            snapshot.put("pn", candidate.getProductCode());
-            snapshot.put("quantity", candidate.getQuantity());
-            snapshot.put("priceCost", candidate.getPriceCost());
-            matched.add(snapshot);
-        }
-        result.targets.addAll(targets.values());
-        try {
-            result.json = matched.isEmpty() ? null : jackson.writeValueAsString(matched);
-        } catch (Exception e) {
-            log.warn("匹配客户INQ快照序列化失败: {}", e.getMessage());
+            seenChats.add(chatName);
+            CustomerReplyMatch match = new CustomerReplyMatch();
+            match.inquiryMessage = inquiryMessage;
+            match.customer = customer.getSupplier();
+            match.json = inquirySnapshot(candidate, inquiryMessage, customer.getSupplier());
+            result.add(match);
         }
         return result;
+    }
+
+    /** 询价来源快照：聊天对象、发言人、时间和原文，供任务详情核对“回的是哪条询价”。 */
+    private String inquirySnapshot(CrmOffer candidate, WeChatMessage inquiryMessage, CrmSupplier customer) {
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("offerId", candidate.getId());
+        snapshot.put("customerCode", customer.getSupplierCode());
+        snapshot.put("customerName", customer.getSupplierName());
+        snapshot.put("chatName", inquiryMessage.getName());
+        snapshot.put("sender", inquiryMessage.getSender());
+        snapshot.put("messageTime", inquiryMessage.getCreateTime());
+        snapshot.put("content", clip(inquiryMessage.getContent(), 2000));
+        snapshot.put("pn", candidate.getProductCode());
+        snapshot.put("quantity", candidate.getQuantity());
+        snapshot.put("priceCost", candidate.getPriceCost());
+        try {
+            return jackson.writeValueAsString(Collections.singletonList(snapshot));
+        } catch (Exception e) {
+            log.warn("匹配客户INQ快照序列化失败: {}", e.getMessage());
+            return null;
+        }
     }
 
     /** 合作等级包含 S/A/B 时，系统无近期可报价内容则生成供应商询价；为空或 C/D/E 只回复 No stock。 */
@@ -1477,6 +1496,27 @@ public class WeChatOfferTaskService {
                 replyOffer == null ? null : replyOffer.getPriceOffer(),
                 systemReplySnapshot(offer, replyOffer), autoApproveBySupplierCode,
                 autoApproveTaskIds);
+    }
+
+    /**
+     * 客户询价回复（由供应商 Offer 匹配客户历史 INQ 触发）：只发给询价所在的聊天。
+     *
+     * <p>任务来源使用询价消息本身，ori_target / ori_msg / source_* 都是这条询价，
+     * 便于在列表里直接看到“回的是哪个聊天、原来问了什么”；供应商 Offer 原文
+     * 保存在 offer_json 里，用于核对报价依据。</p>
+     */
+    private int createMatchedCustomerReplyTask(WeChatMessage sourceOfferMessage, CustomerReplyMatch match,
+                                               CrmOffer offer,
+                                               Map<String, Boolean> autoApproveBySupplierCode,
+                                               List<Long> autoApproveTaskIds) throws Exception {
+        WeChatMessage inquiry = match.inquiryMessage;
+        CrmSupplier customer = match.customer;
+        List<WeChatTaskTarget> targets = Collections.singletonList(new WeChatTaskTarget(
+                inquiry.getName(), customer.getSupplierCode(), customer.getSupplierName()));
+        return createTask(inquiry, offer, TASK_CUSTOMER_REPLY, targets, match.json,
+                "客户回复（来源聊天：" + inquiry.getName() + "）", null, null,
+                offerSnapshot(sourceOfferMessage, offer),
+                autoApproveBySupplierCode, autoApproveTaskIds);
     }
 
     private boolean hasUsdOfferPrice(CrmOffer offer) {
@@ -1921,8 +1961,12 @@ public class WeChatOfferTaskService {
                     timedOutGroups++;
                 } else if ("SEND_ABORTED".equalsIgnoreCase(result.getStatus()) || deferredByTimeout) {
                     deferredGroups++;
+                } else if ("GATEWAY_INIT_FAILED".equalsIgnoreCase(result.getStatus())) {
+                    // 微信窗口没初始化起来：一条都没发出去，释放本次尝试次数，下一轮继续
+                    applyRetryableFailure(group, result.getMessage());
+                    failedGroups++;
                 } else {
-                    applyFailure(group, StringUtils.defaultIfBlank(result.getMessage(), result.getStatus()));
+                    applyFailure(group, describeSendFailure(result));
                     for (WeChatOfferTask task : group.tasks) {
                         attemptedTaskIds.add(task.getId());
                     }
@@ -2404,16 +2448,43 @@ public class WeChatOfferTaskService {
 
     private void applyFailure(SendGroup group, String error) {
         String message = StringUtils.defaultIfBlank(error, "网关返回发送失败");
-        // 工控机操作微信时，网关可能在消息已经发出后因回读确认失败而返回非成功。
-        // 此时若继续自动重试，会造成同一条消息重复发送；统一标记为结果未知，交由人工确认。
-        String value = message.startsWith("GATEWAY_RESULT_UNKNOWN")
-                ? message
-                : "GATEWAY_RESULT_UNKNOWN: " + message;
-        value = clip(value + "；为避免重复发送已停止自动重试，请核实后确认未发送", 1000);
+        // 只有“已经按下发送但无法确认”才算结果未知：这类不能自动重试，否则同一条消息可能发两遍。
+        // 目标打不开、目标不存在、输入框没定位到这类失败一次按键都没发生，必须按确定失败记录，
+        // 否则任务会被永久钉在“结果未知”上，供应商配置改正后也不会再发。
+        boolean resultUnknown = message.startsWith("GATEWAY_RESULT_UNKNOWN")
+                || message.contains("已操作发送")
+                || message.contains("结果未确认");
+        String value;
+        if (resultUnknown) {
+            value = message.startsWith("GATEWAY_RESULT_UNKNOWN")
+                    ? message
+                    : "GATEWAY_RESULT_UNKNOWN: " + message;
+            value = clip(value + "；为避免重复发送已停止自动重试，请核实后确认未发送", 1000);
+        } else {
+            value = clip("GATEWAY_SEND_FAILED: " + message, 1000);
+        }
         for (WeChatOfferTask task : group.tasks) {
             taskMapper.updateSendResult(task.getId(), task.getSendTargetSuccess(),
                     STATUS_APPROVED, value, null);
         }
+    }
+
+    /**
+     * 把网关返回的 status + message 拼成可读错误。
+     *
+     * status 必须保留在最前面：TARGET_NOT_FOUND / TARGET_AMBIGUOUS / TARGET_OPEN_FAILED
+     * 都是“确定没发出去”的失败，不能被包装成 GATEWAY_RESULT_UNKNOWN 后停止重试。
+     */
+    private String describeSendFailure(WeChatSendResult result) {
+        String status = StringUtils.trimToEmpty(result.getStatus());
+        String message = StringUtils.trimToEmpty(result.getMessage());
+        if (StringUtils.isBlank(message)) {
+            return StringUtils.isBlank(status) ? "网关返回发送失败" : status;
+        }
+        if (StringUtils.isBlank(status) || message.startsWith(status)) {
+            return message;
+        }
+        return status + ": " + message;
     }
 
     private void markUnknown(Set<Long> taskIds, String error) {
@@ -2527,6 +2598,60 @@ public class WeChatOfferTaskService {
     private void fillTargets(WeChatOfferTask task) {
         task.setTargets(parseTargets(task.getSendTarget()));
         task.setSuccessTargets(parseTargets(task.getSendTargetSuccess()));
+        restrictCustomerReplyTargets(task);
+    }
+
+    /**
+     * 客户回复只允许发给关联 INQ 实际所在的聊天。
+     *
+     * <p>历史任务可能因为旧逻辑把同一客户名下的所有采购群都写进 send_target。
+     * 即使这些脏数据还在库里，发送前也必须按 matched_inq_json.chatName 再收口，
+     * 否则一个群询价、另一个群也会收到回复。</p>
+     */
+    private void restrictCustomerReplyTargets(WeChatOfferTask task) {
+        if (task == null || !TASK_CUSTOMER_REPLY.equals(task.getTaskType())
+                || StringUtils.isBlank(task.getMatchedInqJson()) || task.getTargets().isEmpty()) {
+            return;
+        }
+        Set<String> inquiryChats = new LinkedHashSet<>();
+        try {
+            JsonNode root = jackson.readTree(task.getMatchedInqJson());
+            if (root != null && root.isArray()) {
+                for (JsonNode item : root) {
+                    addInquiryChat(inquiryChats, item);
+                }
+            } else if (root != null && root.isObject()) {
+                addInquiryChat(inquiryChats, root);
+            }
+        } catch (Exception e) {
+            log.warn("任务 #{} 的关联INQ无法解析，暂不限制发送目标: {}", task.getId(), e.getMessage());
+            return;
+        }
+        if (inquiryChats.isEmpty()) {
+            return;
+        }
+        List<WeChatTaskTarget> filtered = new ArrayList<>();
+        for (WeChatTaskTarget target : task.getTargets()) {
+            String name = target == null ? "" : StringUtils.trimToEmpty(target.getName());
+            if (!name.isEmpty() && inquiryChats.contains(name)) {
+                filtered.add(target);
+            }
+        }
+        if (filtered.size() != task.getTargets().size()) {
+            log.warn("任务 #{} 已拦截非询价聊天目标: 原{}个，保留{}个，询价聊天={}",
+                    task.getId(), task.getTargets().size(), filtered.size(), inquiryChats);
+            task.setTargets(filtered);
+        }
+    }
+
+    private void addInquiryChat(Set<String> chats, JsonNode item) {
+        if (item == null || !item.isObject()) {
+            return;
+        }
+        String chatName = StringUtils.trimToEmpty(item.path("chatName").asText(""));
+        if (!chatName.isEmpty()) {
+            chats.add(chatName);
+        }
     }
 
     private List<WeChatTaskTarget> parseTargets(String json) {

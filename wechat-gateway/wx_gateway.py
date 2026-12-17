@@ -140,6 +140,101 @@ def configure_wechatauto(verbose=False):
                 "需要 OCR 兜底请改用 64 位 Python 3.12 并安装 winsdk")
 
 
+def _norm_chat_name(text):
+    """会话名归一化：全半角统一、去零宽字符、折叠空白、忽略大小写。"""
+    value = unicodedata.normalize("NFKC", str(text or ""))
+    value = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", value)
+    value = re.sub(r"\s+", " ", value).strip()
+    return value.casefold()
+
+
+def _chat_name_keys(name):
+    """显示名的可比对集合：原名，以及去掉“群名 (12)”这种人数后缀的裸名。"""
+    value = str(name or "").strip()
+    keys = {_norm_chat_name(value)}
+    bare = re.sub(r"\s*[\(（]\d{1,4}[\)）]\s*$", "", value)
+    if bare and bare != value:
+        keys.add(_norm_chat_name(bare))
+    keys.discard("")
+    return keys
+
+
+def _account_label(db):
+    try:
+        info = db.get_self_info() or {}
+        return info.get("nick_name") or info.get("username") or "当前账号"
+    except Exception:
+        return "当前账号"
+
+
+def resolve_exact_target(db, name, sessions=None):
+    """在当前登录账号的通讯录/会话里把发送目标解析成唯一会话。
+
+    只接受“完整名字相等”（备注/昵称/微信号/会话显示名），绝不做包含匹配：
+    微信搜索下拉在没有精确命中时会给出模糊结果，旧发送路径会点开第一个候选，
+    再把正文输入到已打开的会话里回车——目标改名或退群时就会发错人，回读又
+    因为显示名不是消息表的 username 而查不到，最后卡成“结果未知”。
+    找不到或命中多个不同会话时返回 ok=False，调用方必须停止发送。
+    """
+    raw = str(name or "").strip()
+    if not raw:
+        return {"ok": False, "status": "TARGET_NOT_FOUND", "message": "发送目标为空"}
+    wanted = _chat_name_keys(raw)
+    hits = {}
+
+    def add(username, display, source, aliases=()):
+        username = str(username or "").strip()
+        if not username:
+            return
+        item = hits.get(username)
+        if item is None:
+            item = {"username": username,
+                    "display": str(display or "").strip() or raw,
+                    "source": source,
+                    "aliases": []}
+            hits[username] = item
+        # 会话标题可能显示备注、昵称或群名，都记下来做发送前比对。
+        for value in list(aliases) + [display, username]:
+            value = str(value or "").strip()
+            if value and value not in item["aliases"]:
+                item["aliases"].append(value)
+
+    try:
+        for row in db.search_contact(raw) or []:
+            fields = [row.get("remark"), row.get("nick_name"),
+                      row.get("username"), row.get("alias")]
+            matched = [f for f in fields if f and _norm_chat_name(f) in wanted]
+            if matched:
+                add(row.get("username"), row.get("remark") or row.get("nick_name"),
+                    "contact", matched)
+    except Exception as e:
+        log("  [目标解析] 通讯录查询失败: %s" % e)
+    try:
+        pool = sessions if sessions is not None else (db.list_message_chats() or [])
+        for chat in pool:
+            keys = _chat_name_keys(chat.get("name"))
+            keys.add(_norm_chat_name(chat.get("username")))
+            if keys & wanted:
+                add(chat.get("username"), chat.get("name"), "session",
+                    [chat.get("name"), chat.get("username")])
+    except Exception as e:
+        log("  [目标解析] 会话列表读取失败: %s" % e)
+
+    if not hits:
+        return {"ok": False, "status": "TARGET_NOT_FOUND",
+                "message": "当前微信账号(%s)的通讯录和会话里都没有「%s」，"
+                           "请先更新供应商的销售群/采购群或联系人名称"
+                           % (_account_label(db), raw)}
+    if len(hits) > 1:
+        names = "、".join(sorted({h["display"] for h in hits.values()}))
+        return {"ok": False, "status": "TARGET_AMBIGUOUS",
+                "message": "「%s」精确命中多个会话(%s)，为避免发错已停止发送"
+                           % (raw, names)}
+    hit = next(iter(hits.values()))
+    hit["ok"] = True
+    return hit
+
+
 def patch_send_verify():
     """修正发送回读：不依赖写死的 sender_id == 2。
 
@@ -177,6 +272,69 @@ def patch_send_verify():
         return False
 
     WeChatGUI._verify_sent = _verify_sent
+
+    original_verify_usernames = WeChatGUI._verify_usernames
+
+    def _verify_usernames(self, who):
+        """优先用发送前解析出的 username 回读，避免拿显示名查消息表查空。"""
+        resolved = []
+        key = _norm_chat_name(who)
+        for uname in (getattr(self, '_strict_username_map', None) or {}).get(key) or []:
+            if uname:
+                resolved.append(uname)
+        resolved.extend(original_verify_usernames(self, who) or [])
+        seen, out = set(), []
+        for uname in resolved:
+            if uname and uname not in seen:
+                seen.add(uname)
+                out.append(uname)
+        return out
+
+    WeChatGUI._verify_usernames = _verify_usernames
+
+    original_send_msg = WeChatGUI.send_msg
+
+    def send_msg(self, text, who=None, verify=False):
+        """发送前强校验目标会话：目标没打开就一次按键都不做。
+
+        旧实现 open_chat 失败后会落到坐标/OCR 路径，直接在“当前打开的会话”里
+        粘贴并回车。目标改名、退群或换了登录账号时，内容会发给错误的人，
+        回读还会因为显示名解析不到 username 而卡成“结果未知”。
+        """
+        if who:
+            from wechatauto.param import WxResponse
+            try:
+                uia = self._get_uia()
+                kind = self._window_kind(uia) if uia is not None else 'unknown'
+            except Exception:
+                uia, kind = None, 'unknown'
+            if uia is not None and kind not in ('chat', 'history'):
+                opened = False
+                try:
+                    opened = uia.open_chat(who)
+                except Exception as e:
+                    log("[发送] 打开会话异常: %s" % e)
+                current = ''
+                try:
+                    current = uia.current_chat() or ''
+                except Exception:
+                    current = ''
+                allowed = set(_chat_name_keys(who))
+                strict = getattr(self, '_strict_target_username', None)
+                if strict:
+                    allowed.add(_norm_chat_name(strict))
+                for alias in getattr(self, '_strict_target_aliases', None) or []:
+                    allowed |= _chat_name_keys(alias)
+                # 标题读得到就按标题判定；读不到时才退回 open_chat 的结论。
+                matched = bool(_chat_name_keys(current) & allowed) if current else bool(opened)
+                if not matched:
+                    return WxResponse.failure(
+                        'TARGET_OPEN_FAILED: 未能精确打开会话「%s」（当前会话：%s），'
+                        '为避免发错人未输入任何内容' % (who, current or '未知'),
+                        data={'content': text})
+        return original_send_msg(self, text, who, verify)
+
+    WeChatGUI.send_msg = send_msg
 
 
 def windows_session_status():
@@ -1150,13 +1308,50 @@ def cmd_batch_send(args):
 
     log("批量发送: %d 条, 间隔[%.1f, %.1f]s, 单条超时=%ds, verify=%s, 上限=%d"
         % (len(targets), iv_min, iv_max, int(send_timeout_sec), verify, max_batch))
+    # 发送前先按当前登录账号把目标逐个解析成真实会话：找不到的目标直接返回
+    # TARGET_NOT_FOUND，一次鼠标键盘都不做。以前是打开失败后回落到“当前会话”
+    # 粘贴回车，既会发错人，也会因为显示名查不到 username 卡成结果未知。
     try:
-        from wechatauto.guia import WeChatGUI
-        patch_send_verify()
-        gui = WeChatGUI()
+        db, _unused_media = build_db(None)
     except Exception as e:
-        die("初始化 WeChatGUI 失败（微信是否已登录且窗口可见？）: %s" % e)
-    log("微信窗口已定位 hwnd=%s", gui.main_hwnd if hasattr(gui, "main_hwnd") else "?")
+        die("读取微信数据库失败（微信是否已登录？）: %s" % e)
+    try:
+        sessions = db.list_message_chats() or []
+    except Exception as e:
+        log("读取会话列表失败，目标解析只用通讯录: %s" % e)
+        sessions = []
+    resolved, invalid = {}, {}
+    for idx, item in enumerate(targets):
+        raw_name = (item.get("name") or "").strip()
+        if not raw_name:
+            continue
+        hit = resolve_exact_target(db, raw_name, sessions)
+        if hit.get("ok"):
+            resolved[idx] = hit
+            log("  [%d/%d] 目标解析: %s -> %s (%s)"
+                % (idx + 1, len(targets), raw_name, hit["display"], hit["source"]))
+        else:
+            invalid[idx] = hit
+            log("  [%d/%d] 目标不存在: %s => %s"
+                % (idx + 1, len(targets), raw_name, hit.get("message")))
+
+    gui = None
+    gui_error = None
+
+    def ensure_gui():
+        """第一次真要发时才初始化微信窗口；目标全无效时一次都不碰界面。"""
+        nonlocal gui, gui_error
+        if gui is not None or gui_error is not None:
+            return gui
+        try:
+            from wechatauto.guia import WeChatGUI
+            patch_send_verify()
+            gui = WeChatGUI()
+            log("微信窗口已定位 hwnd=%s", getattr(gui, "main_hwnd", "?"))
+        except Exception as e:
+            gui_error = e
+            log("初始化 WeChatGUI 失败（微信是否已登录且窗口可见？）: %s" % e)
+        return gui
 
     ok_total = 0
     for i, t in enumerate(targets):
@@ -1170,6 +1365,31 @@ def cmd_batch_send(args):
             sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
             sys.stdout.flush()
             continue
+        bad = invalid.get(i)
+        if bad:
+            out = {"ok": False, "index": i, "name": name, "text": text,
+                   "status": bad.get("status") or "TARGET_NOT_FOUND",
+                   "message": bad.get("message") or "目标不存在，未发送",
+                   "duration_ms": 0}
+            log("  [%d/%d] %s => %s" % (i + 1, len(targets), name, out["status"]))
+            sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+            continue
+        hit = resolved.get(i) or {}
+        target_name = hit.get("display") or name
+        if ensure_gui() is None:
+            out = {"ok": False, "index": i, "name": name, "text": text,
+                   "status": "GATEWAY_INIT_FAILED",
+                   "message": "初始化微信窗口失败，未发送: %s" % gui_error,
+                   "duration_ms": 0}
+            sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+            continue
+        gui._strict_target_username = hit.get("username") or ""
+        gui._strict_target_aliases = hit.get("aliases") or [target_name]
+        gui._strict_username_map = {
+            _norm_chat_name(target_name): [hit.get("username") or ""],
+        }
         # 每条前加一点扰动，再执行
         time.sleep(random.uniform(nap_min, nap_min + 0.8))
         session = windows_session_status()
@@ -1197,7 +1417,7 @@ def cmd_batch_send(args):
         log("  [%d/%d] %s => 开始发送（超时 %ds）"
             % (i + 1, len(targets), name, int(send_timeout_sec)))
         try:
-            resp = gui.send_msg(text, who=name, verify=verify)
+            resp = gui.send_msg(text, who=target_name, verify=verify)
             d = resp.to_dict()
             ok = (d.get("status") == "成功")
             out = {"ok": ok, "index": i, "name": name, "text": text,
